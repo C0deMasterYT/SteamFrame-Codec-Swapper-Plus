@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Windows source builds now use a short temporary CMake directory for deeply nested ZIP extractions and moved build caches. Native build failures include the last 30 lines and save full output under `Native\build`.
+
 - Closing Codec Swapper now waits for SteamVR to exit normally, restores recorded Steam Link settings and verified driver and slider backups, and unregisters the Codec Swapper driver. Minimize to keep the changes active. Cleanup reports failures and keeps recovery data for retry.
 
 - Use the desktop **Setup and driver patches** tab to verify Frame pairing, install the Codec Swapper SteamVR driver, and review optional Steam Link bitrate and slider changes. The setup wizard now distinguishes a successful login from driver readiness. The desktop and VR dashboard share pending stream changes. The tray and separate SteamVR Settings page have been retired.

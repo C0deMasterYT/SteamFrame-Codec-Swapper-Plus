@@ -8,6 +8,8 @@ Close Codec Swapper and SteamVR. Use a checkout of `feature/av1-stock-7.2-probe`
 .\Package-CodecSwapper.ps1 -BuildBackend -Verify
 ~~~
 
+For ZIP builds, a short extraction path such as `C:\cs` also leaves room for the .NET and packaging steps. Native builds use a fresh short temporary directory when the output path exceeds 120 characters or a CMake cache refers to a different checkout. Finished binaries and stage logs stay under `Native\build`. If configuration fails, check the first CMake error in `Native\build\configure.log`. Later stages use `build.log` and `tests.log`. Run `.\Native\tests\Test-NativeBuildPath.ps1` to exercise the Windows build wrapper with a temporary CMake project and no SteamVR installation.
+
 If the default runtime directory exists but is incomplete, inspect it before running `.\Tools\Prepare-CodecLab.ps1` to replace it. The build itself leaves existing runtime folders and custom sources alone.
 
 The verification switch runs four .NET suites and CPU-only native tests. It also checks that the bundled Python runtime loads the slider helper. If the local OpenVR paths identify a Steam Link schema, the helper checks it in memory. The build does not install driver changes or start a headset session.
