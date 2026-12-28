@@ -6,6 +6,7 @@ requests are fixed codec operations; this is not an arbitrary command broker.
 import argparse,base64,ctypes as c,json,os,pathlib,queue,re,shlex,subprocess,sys,threading,time,uuid
 
 MODES=('HEVC','AV1','H.264')
+AV1_MAX_MBPS=200
 # Stream settings a paired session changes. HEVC restores the values found before the session.
 HOST_KEYS=('targetBandwidth','recommendedBandwidthMbit','automaticBandwidth','allowMultipleLinks','automaticStreamFormatWidth','streamFormatWidth')
 SOFT_LIMIT=90*60
@@ -63,7 +64,7 @@ def av1_gop_seconds(raw,stock72):
  if raw not in ('1','2','3'):raise ValueError('CODECSWAPPER_AV1_GOP_SECONDS must be 1, 2 or 3.')
  return int(raw)
 def validate_mode(codec,target,fps):
- maximum=200 if codec=='AV1' else 500
+ maximum=AV1_MAX_MBPS if codec=='AV1' else 500
  if codec not in MODES or type(target) is not int or not 25<=target<=maximum or type(fps) is not int or fps not in (90,120):
   raise ValueError('Unsupported codec, bitrate or refresh rate')
 def creation_epoch():
@@ -141,7 +142,7 @@ class Supervisor:
   self.backend=self.package/'Backend';self.config=config
   self.stock72=(self.package/'root_stock72.py').is_file()
   self.gop_seconds=av1_gop_seconds(os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'),self.stock72)
-  if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>100):raise ValueError('Stock 7.2 first trial requires AV1 at 90 Hz and at most 100 Mbps')
+  if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>AV1_MAX_MBPS):raise ValueError('Stock 7.2 trial requires AV1 at 90 Hz and at most 200 Mbps')
   for name in ('ssh_key','ssh_known_hosts'):
    path=pathlib.Path(config[name]);
    if not path.is_absolute() or not path.is_file():raise ValueError('Paired SSH files are unavailable')
@@ -159,7 +160,7 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-gop-test-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-bitrate-200-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -397,7 +398,7 @@ class Supervisor:
   validate_mode(codec,target,fps)
   if getattr(self,'stock72',False):
    if codec=='H.264':raise RuntimeError('Stock 7.2 trial supports AV1 or stock HEVC only')
-   if codec=='AV1' and (fps!=90 or target>100):raise RuntimeError('Stock 7.2 first trial requires 90 Hz and at most 100 Mbps')
+   if codec=='AV1' and (fps!=90 or target>AV1_MAX_MBPS):raise RuntimeError('Stock 7.2 AV1 trial requires 90 Hz and at most 200 Mbps')
   self.update(state='switching',active_codec='Unknown',operation_id=operation_id,last_result=None,
    observed_display_hz=None,message='Reconnecting SteamVR and the Frame with matching codecs.')
   self.experimental=True
@@ -449,6 +450,8 @@ class Supervisor:
      self.check_encoder_errors(state,codec,target,fps)
      if stock72 and (identity.get('gop_seconds')!=getattr(self,'gop_seconds',1) or identity.get('gop_frames')!=fps*getattr(self,'gop_seconds',1)):
       raise RuntimeError('Installed encoder GOP does not match requested trial profile.')
+     if stock72 and (identity.get('average_bps')!=target*1000000 or identity.get('peak_bps')!=target*1000000):
+      raise RuntimeError('Installed encoder bitrate ceiling does not match requested trial profile.')
      if state['initializes'] and state['locks'] and identity['codec']==codec and state['source_fps_num']==fps*state['source_fps_den']:
       self.phase='verifying continuing AV1 encoder output';observation['step']='continuing encoder output'
       before=state['locks'];time.sleep(.5)

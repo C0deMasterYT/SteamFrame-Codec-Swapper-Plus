@@ -151,6 +151,16 @@ class HostSettingsTests(unittest.TestCase):
   self.assertEqual(service.codec_host_values('AV1',100,{})['streamFormatWidth'],1536)
  def test_stock72_uses_conservative_width(self):
   self.assertEqual(service.codec_host_values('AV1',100,{'streamFormatWidth':1536},stock72=True)['streamFormatWidth'],1024)
+ def test_stock72_200_mbps_host_settings_and_restore(self):
+  self.instance.stock72=True;self.instance.load_host_state()
+  with patch.object(self.instance,'server_pid',return_value=0):
+   self.instance.save_host_settings('AV1',200,90)
+   self.assertEqual(self.driver()['targetBandwidth'],200.0)
+   self.assertEqual(self.driver()['recommendedBandwidthMbit'],200)
+   self.assertEqual(self.driver()['streamFormatWidth'],1024)
+   self.assertFalse(self.driver()['allowMultipleLinks'])
+   self.instance.save_host_settings('HEVC',200,90)
+  self.assertEqual(self.driver(),self.user)
  def test_interrupted_session_restores_the_originals_it_saved(self):
   self.instance.load_host_state()
   with patch.object(self.instance,'server_pid',return_value=0):self.instance.save_host_settings('H.264',400,120)
@@ -271,7 +281,7 @@ class SessionLifecycleTests(unittest.TestCase):
     trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
     encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
     probe=Mock(side_effect=observation) if isinstance(observation,Exception) else Mock(return_value=observation)
-    with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),         patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),         patch.object(instance,'frame_rate') as write_rate,patch.object(instance,'observe_frame_rate',probe),         patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server'),         patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90},{'locks':2}]),patch.object(service.time,'sleep'):
+    with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),         patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),         patch.object(instance,'frame_rate') as write_rate,patch.object(instance,'observe_frame_rate',probe),         patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server'),         patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90,'average_bps':100000000,'peak_bps':100000000},{'locks':2}]),patch.object(service.time,'sleep'):
      instance.switch('AV1',100,90)
     write_rate.assert_not_called();save.assert_called_once_with('AV1',100,90);probe.assert_called_once()
     ready=update.call_args.kwargs
@@ -318,21 +328,48 @@ class SessionLifecycleTests(unittest.TestCase):
   stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
   trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
   encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
-  with patch.object(instance,'update'),patch.object(instance,'cef'),patch.object(instance,'stop_server'),       patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),       patch.object(instance,'save_host_settings'),patch.object(instance,'start_server'),       patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90}]):
+  with patch.object(instance,'update'),patch.object(instance,'cef'),patch.object(instance,'stop_server'),       patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),       patch.object(instance,'save_host_settings'),patch.object(instance,'start_server'),       patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90,'average_bps':100000000,'peak_bps':100000000}]):
    with self.assertRaisesRegex(RuntimeError,'GOP does not match'):
     instance.switch('AV1',100,90)
+ def test_stock72_200_mbps_passes_host_and_live_identity(self):
+  for target in (100,150,200):
+   instance=self.make();instance.stock72=True;instance.gop_seconds=1;instance.pid=73
+   stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
+   trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
+   encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
+   identity={'codec':'AV1','gop_seconds':1,'gop_frames':90,'average_bps':target*1000000,'peak_bps':target*1000000}
+   with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server') as start,patch.object(instance,'observe_frame_rate',return_value=90),patch.object(instance,'stats',side_effect=[encoder,identity,{'locks':2}]),patch.object(service.time,'sleep'):
+    instance.switch('AV1',target,90)
+   save.assert_called_once_with('AV1',target,90);start.assert_called_once_with('AV1',target,90)
+   self.assertEqual(update.call_args.kwargs['state'],'ready')
+   self.assertEqual(update.call_args.kwargs['target_mbps'],target)
+ def test_stock72_rejects_mismatched_encoder_ceiling(self):
+  instance=self.make();instance.stock72=True;instance.gop_seconds=1;instance.pid=73
+  stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
+  trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
+  encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
+  identity={'codec':'AV1','gop_seconds':1,'gop_frames':90,'average_bps':100000000,'peak_bps':100000000}
+  with patch.object(instance,'update'),patch.object(instance,'cef'),patch.object(instance,'stop_server'),patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),patch.object(instance,'save_host_settings'),patch.object(instance,'start_server'),patch.object(instance,'stats',side_effect=[encoder,identity]):
+   with self.assertRaisesRegex(RuntimeError,'bitrate ceiling does not match'):instance.switch('AV1',200,90)
+ def test_stock72_start_server_passes_200_mbps_unfixed(self):
+  instance=self.make();instance.stock72=True;instance.gop_seconds=1
+  instance.steam=pathlib.Path('Steam');instance.backend=pathlib.Path('CodecLab/Backend')
+  with patch.object(service.subprocess,'Popen'),patch.object(service.subprocess,'run',return_value=MagicMock(returncode=0)) as run,patch.object(instance,'server_pid',return_value=42),patch.object(service,'ProcessWatch'):
+   instance.start_server('AV1',200,90)
+  self.assertEqual(run.call_args.args[0][3:10],['install','200000000','200000000','0','90','1','1'])
  def test_stock72_refuses_h264_before_stopping_stream(self):
   instance=self.make();instance.stock72=True
   with patch.object(instance,'stop_server') as stop:
    with self.assertRaisesRegex(RuntimeError,'AV1 or stock HEVC'):
     instance.switch('H.264',100,90)
    stop.assert_not_called()
- def test_stock72_first_trial_limits(self):
+ def test_stock72_trial_preserves_refresh_and_ceiling_limits(self):
   instance=self.make();instance.stock72=True
   with patch.object(instance,'stop_server') as stop:
-   for target,fps in ((100,120),(150,90)):
+   for target,fps in ((100,120),):
     with self.assertRaisesRegex(RuntimeError,'90 Hz'):
      instance.switch('AV1',target,fps)
+   with self.assertRaises(ValueError):instance.switch('AV1',201,90)
    stop.assert_not_called()
  def test_codec_budget_is_not_fixed_so_steamvr_can_lower_it(self):
   instance=self.make();instance.steam=pathlib.Path(r'C:\Steam');instance.backend=pathlib.Path(r'C:\CodecLab\Backend')

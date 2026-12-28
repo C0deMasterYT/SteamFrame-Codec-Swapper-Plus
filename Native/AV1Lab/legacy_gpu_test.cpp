@@ -19,11 +19,15 @@ int main(int argc,char** argv){
  const bool stock72=budget=="stock72"||budget=="stock72-bgra";
  const bool bgra=budget=="stock72-bgra";
  const bool fixed=budget=="fixed100"||budget=="fixed200"||budget=="fixed400"||budget=="fixed500";
- const uint32_t target=(stock72||budget=="fixed100")?100000000:budget=="fixed400"?400000000:budget=="fixed500"?500000000:200000000;
+ const std::string stock_rate=argc>6?argv[6]:"100";
+ if(argc>7||(argc>6&&(!stock72||(stock_rate!="100"&&stock_rate!="150"&&stock_rate!="200")))){
+  std::cerr<<"Stock72 ceiling accepts 100, 150 or 200 Mbps only\n";return 1;}
+ const uint32_t stock_target=stock_rate=="200"?200000000u:stock_rate=="150"?150000000u:100000000u;
+ const uint32_t target=stock72?stock_target:budget=="fixed100"?100000000:budget=="fixed400"?400000000:budget=="fixed500"?500000000:200000000;
  const uint32_t fps=argc>3&&std::string(argv[3])=="90"?90:120;
  const bool h264=argc>4&&std::string(argv[4])=="h264";
  const std::string gop_arg=argc>5?argv[5]:"1";
- if(argc>6||(gop_arg!="1"&&gop_arg!="2"&&gop_arg!="3")||(gop_arg!="1"&&(!stock72||h264))){
+ if((gop_arg!="1"&&gop_arg!="2"&&gop_arg!="3")||(gop_arg!="1"&&(!stock72||h264))){
   std::cerr<<"GOP test accepts 1, 2 or 3 seconds for stock72 AV1 only\n";return 1;}
  const uint32_t gop_seconds=uint32_t(gop_arg[0]-'0');
  const uint32_t frame_count=stock72?gop_seconds*fps+30:120;
@@ -34,7 +38,7 @@ int main(int argc,char** argv){
  NV_ENC_OUTPUT_PTR output=nullptr;NV_ENC_REGISTERED_PTR registered=nullptr;HANDLE event=nullptr;bool event_registered=false;
  try{
   if(Av1ConfigureLegacyBudget(200000001,200000001,1)==0||Av1ConfigureLegacyBudget(200000000,199999999,1)==0||Av1ConfigureLegacyBudget(200000000,200000000,2)==0)throw std::runtime_error("Budget guard failed");
-  const uint32_t average=fixed?target:100000000,peak=(fixed||stock72)?target:115000000;
+  const uint32_t average=(fixed||stock72)?target:100000000,peak=(fixed||stock72)?target:115000000;
   if(Av1ConfigureLegacyCodec(3)==0||Av1ConfigureLegacyCodec(h264?2:1))throw std::runtime_error("Codec guard failed");
   if(h264&&(Av1ConfigureLegacyBudget(500000000,500000000,1)||Av1ConfigureLegacyBudget(500000001,500000001,1)==0))throw std::runtime_error("H.264 budget guard failed");
   if(Av1ConfigureLegacyRate(91)==0||Av1ConfigureLegacyRate(fps))throw std::runtime_error("Rate guard failed");
@@ -45,6 +49,8 @@ int main(int argc,char** argv){
    throw std::runtime_error("GOP identity mismatch");
 
   if(Av1ConfigureLegacyBudget(average,peak,fixed?1:0))throw std::runtime_error("Budget configuration failed");
+  if(Av1GetLegacyIdentity(&requested)||requested.average_bps!=average||requested.peak_bps!=peak)
+   throw std::runtime_error("Bitrate ceiling identity mismatch");
   if(Av1CreateLegacyFunctionTable(&api,sizeof(api)-1,100000000,115000000)==0)throw std::runtime_error("Table size guard failed");
   if(Av1CreateLegacyFunctionTable(&api,sizeof(api),average,peak))throw std::runtime_error("Legacy table creation failed");
   ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
@@ -62,7 +68,7 @@ int main(int argc,char** argv){
   if(memcmp(&open,&original_open,sizeof(open)))throw std::runtime_error("Caller open parameters changed");
   NV_ENC_PRESET_CONFIG preset{};preset.version=NV_ENC_PRESET_CONFIG_VER;preset.presetCfg.version=NV_ENC_CONFIG_VER;
   check(api.nvEncGetEncodePresetConfigEx(encoder,NV_ENC_CODEC_HEVC_GUID,NV_ENC_PRESET_P2_GUID,NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,&preset),"legacy preset");
-  NV_ENC_CONFIG config=preset.presetCfg;config.rcParams.averageBitRate=stock72?100000000:5000000;config.rcParams.maxBitRate=stock72?100000000:6000000;
+  NV_ENC_CONFIG config=preset.presetCfg;config.rcParams.averageBitRate=stock72?target:5000000;config.rcParams.maxBitRate=stock72?target:6000000;
   NV_ENC_INITIALIZE_PARAMS init{};init.version=NV_ENC_INITIALIZE_PARAMS_VER;init.encodeGUID=NV_ENC_CODEC_HEVC_GUID;init.presetGUID=NV_ENC_PRESET_P2_GUID;
   init.encodeWidth=init.maxEncodeWidth=init.darWidth=width;init.encodeHeight=init.maxEncodeHeight=init.darHeight=height;
   init.frameRateNum=fps;init.frameRateDen=1;init.enablePTD=1;init.encodeConfig=&config;init.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
@@ -114,7 +120,7 @@ int main(int argc,char** argv){
    if(stock72){
     // Mirror measured-rate reconfigure requests before each live frame,
     // including actual bitrate changes and repeated equivalent requests.
-    config.rcParams.averageBitRate=config.rcParams.maxBitRate=(i/30)%2?80000000:100000000;
+    config.rcParams.averageBitRate=config.rcParams.maxBitRate=(i/30)%2?target/5*4:target;
     NV_ENC_RECONFIGURE_PARAMS change{};change.version=NV_ENC_RECONFIGURE_PARAMS_VER;change.reInitEncodeParams=init;
     change.reInitEncodeParams.frameRateNum=i%2?65u:300u;
     const auto unchanged=change;
@@ -167,7 +173,7 @@ int main(int argc,char** argv){
   if(stock72&&(!completed.reconfigure_source_external_me_hints||completed.reconfigure_effective_external_me_hints))
    throw std::runtime_error("Legacy ME hints leaked through reconfiguration");
 
-  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":"<<frame_count<<",\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"source_external_me_hints\":"<<completed.source_external_me_hints<<",\"effective_external_me_hints\":"<<completed.effective_external_me_hints<<",\"reconfigure_source_external_me_hints\":"<<completed.reconfigure_source_external_me_hints<<",\"reconfigure_effective_external_me_hints\":"<<completed.reconfigure_effective_external_me_hints<<",\"gop_seconds\":"<<gop_seconds<<",\"gop_frames\":"<<gop_seconds*fps<<",\"keyframe_locks\":"<<completed.keyframe_locks<<",\"last_keyframe_interval_locks\":"<<completed.last_keyframe_interval_locks<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
+  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":"<<frame_count<<",\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"source_external_me_hints\":"<<completed.source_external_me_hints<<",\"effective_external_me_hints\":"<<completed.effective_external_me_hints<<",\"reconfigure_source_external_me_hints\":"<<completed.reconfigure_source_external_me_hints<<",\"reconfigure_effective_external_me_hints\":"<<completed.reconfigure_effective_external_me_hints<<",\"ceiling_mbps\":"<<average/1000000<<",\"gop_seconds\":"<<gop_seconds<<",\"gop_frames\":"<<gop_seconds*fps<<",\"keyframe_locks\":"<<completed.keyframe_locks<<",\"last_keyframe_interval_locks\":"<<completed.last_keyframe_interval_locks<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
   return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<"\n";
   Av1BridgeStats failed{sizeof(failed),AV1_BRIDGE_STATS_VERSION};

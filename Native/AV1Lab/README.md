@@ -92,4 +92,9 @@ This sends 300 unpaced frames, with the same HEVC hint isolation and actual bitr
 - The direct P010/10-bit encoder path is not the same as end-to-end 10-bit Frame capture, decode, display or transport.
 
 See [the AV1 lab guide](../../docs/av1-lab.md) for the exact scope and test commands.
+ 
+### Stock72 bitrate ceiling A/B
 
+The tray's stock 7.2 AV1 menu now offers 100, 150 and 200 Mbps ceilings (200 selected on launch). Legacy AV1 still starts at 100 Mbps. Select 100 for the previously confirmed baseline. The 90 FPS, 1024x4096 profile, 1-second default GOP, 1-frame VBV policy and dynamic downward rate adjustment remain unchanged. The encoder identity must report the requested average and peak budgets before the service reports ready. The higher ceilings are experiments, not verified transport or decoder throughput.
+
+Before attempting 200 Mbps on the headset, run `legacy_gpu_test.exe async stock72 90 av1 1 200` (or substitute 150 or 100). This exercises the selected ceiling and reconfiguration at 80% of it; it is not a paced link test.

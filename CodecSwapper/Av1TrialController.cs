@@ -11,6 +11,16 @@ namespace CodecSwapper;
 internal sealed class Av1TrialController
 {
     public const int TargetMbps = 100;
+    public const int Stock72MaxTargetMbps = 200;
+    private int _stock72TargetMbps = Stock72MaxTargetMbps;
+    public int TrialTargetMbps => UsesStock72 ? _stock72TargetMbps : TargetMbps;
+
+    public void SelectStock72TargetMbps(int target)
+    {
+        if (!UsesStock72 || target is not (100 or 150 or Stock72MaxTargetMbps))
+            throw new ArgumentOutOfRangeException(nameof(target));
+        _stock72TargetMbps = target;
+    }
     public const int Fps = 120;
     public bool UsesStock72 => File.Exists(Path.Combine(_packageDirectory, "root_stock72.py"));
     public int TrialFps => UsesStock72 ? 90 : Fps;
@@ -134,7 +144,7 @@ internal sealed class Av1TrialController
                 ssh_host = preferences.SshHost,
                 ssh_key = Path.GetFullPath(preferences.SshKey),
                 ssh_known_hosts = Path.GetFullPath(preferences.SshKnownHosts),
-                target_mbps = TargetMbps,
+                target_mbps = TrialTargetMbps,
                 fps = TrialFps
             };
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(config), cancellationToken)
@@ -290,6 +300,7 @@ internal sealed record Av1TrialSnapshot(
         new("not-started", "Unknown", "No AV1 trial has been started.", 0, 0,
             Av1TrialController.TargetMbps, Av1TrialController.Fps, false, false, false);
 }
+
 
 
 
