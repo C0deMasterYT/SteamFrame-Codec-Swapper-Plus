@@ -8,7 +8,7 @@ public sealed record DisplayView(bool Hud, bool Right, bool AutoShow, bool Recor
     bool? Sharpen, int? Strength, bool? Graphs, bool? Qos, string Output);
 
 public sealed record ProfileView(StreamCodec Active, StreamCodec Selected, StreamProfile Profile, StreamProfile Saved,
-    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width, int? PendingWidth = null, bool? LinksAllowed = null, DisplayView? Display = null, bool LiveBandwidth = false)
+    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width, int? PendingWidth = null, bool? LinksAllowed = null, DisplayView? Display = null, bool LiveBandwidth = false, bool CanCheckFrame = false)
 {
     public bool EncoderChanged => Profile.RateControl != Saved.RateControl || Profile.Preset != Saved.Preset ||
         Profile.VbvFrames != Saved.VbvFrames || Profile.MultiPass != Saved.MultiPass;
@@ -109,7 +109,10 @@ public static class ProfilePanel
         result.Add(new("reset", 0, new(38, 764, 176, 58), "Defaults", false, enabled));
         result.Add(new("discard", 0, new(232, 764, 176, 58), "Discard", false, !v.Busy));
         result.Add(new("later", 0, new(426, 764, 176, 58), "Later", false, !v.Busy));
-        result.Add(new(v.Restart ? "restart" : "apply", 0, new(628, 764, 394, 58), v.Busy ? "Please wait…" : v.ActionLabel, true, v.CanApply));
+        if (v.Blocked && v.CanCheckFrame)
+            result.Add(new("check-frame", 0, new(628, 764, 394, 58), v.Busy ? "Checking…" : "Check Frame", true, !v.Busy));
+        else
+            result.Add(new(v.Restart ? "restart" : "apply", 0, new(628, 764, 394, 58), v.Busy ? "Please wait…" : v.ActionLabel, true, v.CanApply));
         return result;
     }
 
@@ -144,7 +147,7 @@ public static class ProfilePanel
         using var hot = new SolidBrush(Color.FromArgb(69, 99, 128));
         using var warning = new SolidBrush(Color.FromArgb(255, 207, 131));
         using var centered = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        using var clipped = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
+        using var clipped = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit };
         var p = v.Profile;
         var av1 = v.Selected == StreamCodec.Av1;
         g.DrawString("Codec Swapper", title, Brushes.White, 34, 23);
@@ -166,7 +169,7 @@ public static class ProfilePanel
             Label(94, "Video codec"); Label(154, "Bitrate");
             Label(214, p.Automatic ? "Automatic" : $"{p.ManualMbps} Mbps");
             Label(274, v.LinksAllowed is bool links ? (links ? "Multi-link · on" : "Multi-link · off") : "Multi-link"); Label(350, "Rate control"); Label(410, "NVENC preset");
-            Label(470, "VBV buffer"); Label(470, $"{p.VbvFrames} frames", 351); Label(470, "Multipass", 565);
+            Label(470, "VBV buffer"); Label(470, p.VbvFrames == 1 ? "1 frame" : $"{p.VbvFrames} frames", 351); Label(470, "Multipass", 565);
             if (av1) { Label(530, "AV1 output"); Label(530, "GOP", 565); }
             else
             {
@@ -201,11 +204,13 @@ public static class ProfilePanel
             : "HEVC · Steam Link manages the connection. Encoder options require the Codec Swapper driver.";
         if (av1 && !v.Av1Available) info = "AV1 requires the stock 7.2 package. HEVC and H.264 remain available.";
         g.DrawString(v.Display?.Output ?? info, small, muted, 36, 598);
-        var explanation = v.FullRestart ? "Restarting SteamVR can close a game. AV1 needs dongle SSH and a password on the PC."
+        var explanation = v.FullRestart ? "Restarting SteamVR can close a game. AV1 needs paired SSH and a password on the PC."
             : v.Restart ? "The headset may briefly disconnect while streaming restarts." : "Steam Link chooses the active links. Manual range is 25–500 Mbps.";
         if (v.Display != null) explanation = "Changes here apply immediately. Start SteamVR to read the current Steam Link settings.";
+        if (v.Blocked && v.CanCheckFrame)
+            explanation = "Wake the paired Frame. Checking it will not restart SteamVR or change the headset.";
         g.DrawString(explanation, small, v.Display == null && v.Restart ? warning : muted, 36, 634);
-        g.DrawString(v.Notice, small, warning, new RectangleF(36, 677, 984, 72), clipped);
+        g.DrawString(v.Notice, small, warning, new RectangleF(36, 669, 984, 86), clipped);
         return bitmap;
     }
 }
@@ -213,53 +218,90 @@ public static class ProfilePanel
 internal sealed class ProfileWindow : Form
 {
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
-    public ProfileWindow(Func<ProfileView> read, Action<string, int> send)
+    public ProfileWindow(Func<ProfileView> read, Action<string, int> send, MenuStrip menu, Func<string> notice)
     {
-        Text = "Codec Swapper • Stream settings";
+        Text = "Codec Swapper";
         DoubleBuffered = true;
         StartPosition = FormStartPosition.CenterScreen;
         var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1200, 900);
-        float scale = Math.Min(1f, Math.Min((area.Height - 90f) / ProfilePanel.H, (area.Width - 40f) / ProfilePanel.W));
+        float scale = Math.Min(1f, Math.Min((area.Height - 145f) / ProfilePanel.H, (area.Width - 40f) / ProfilePanel.W));
         ClientSize = new Size((int)(ProfilePanel.W * scale), (int)(ProfilePanel.H * scale));
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
+        MinimumSize = new Size(660, 540);
+        var surface = new ProfileSurface { Dock = DockStyle.Fill, BackColor = Color.FromArgb(15, 24, 35) };
+        var footer = new StatusStrip { SizingGrip = true, ShowItemToolTips = true };
+        var status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+        footer.Items.Add(status);
+        menu.Dock = DockStyle.Top;
+        Controls.Add(surface);
+        Controls.Add(footer);
+        Controls.Add(menu);
+        MainMenuStrip = menu;
         Point pointer = new(-1, -1);
         ProfileControl? pressed = null;
-        Point Local(Point point) => new(point.X * ProfilePanel.W / ClientSize.Width, point.Y * ProfilePanel.H / ClientSize.Height);
+        Rectangle Canvas()
+        {
+            var fit = Math.Min(surface.ClientSize.Width / (float)ProfilePanel.W, surface.ClientSize.Height / (float)ProfilePanel.H);
+            var w = Math.Max(1, (int)(ProfilePanel.W * fit));
+            var h = Math.Max(1, (int)(ProfilePanel.H * fit));
+            return new Rectangle((surface.ClientSize.Width - w) / 2, (surface.ClientSize.Height - h) / 2, w, h);
+        }
+        Point Local(Point point)
+        {
+            var rect = Canvas();
+            return new((point.X - rect.X) * ProfilePanel.W / rect.Width, (point.Y - rect.Y) * ProfilePanel.H / rect.Height);
+        }
         ProfileView? last = null;
-        Paint += (_, e) =>
+        surface.Paint += (_, e) =>
         {
             using var frame = ProfilePanel.Render(last = read(), pointer);
-            e.Graphics.DrawImage(frame, ClientRectangle);
+            e.Graphics.DrawImage(frame, Canvas());
         };
-        MouseMove += (_, e) =>
+        surface.MouseMove += (_, e) =>
         {
             pointer = Local(e.Location);
             if (pressed is { Key: "slider" }) ProfilePanel.Activate(pressed, pointer.X, send);
-            Invalidate();
+            surface.Invalidate();
         };
-        MouseDown += (_, e) =>
+        surface.MouseDown += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
-                pressed = ProfilePanel.Controls(read()).Find(c => c.Bounds.Contains(Local(e.Location)));
+            {
+                pressed = ProfilePanel.Controls(read()).Find(c => c.Enabled && c.Bounds.Contains(Local(e.Location)));
+                surface.Capture = pressed != null;
+            }
         };
-        MouseUp += (_, e) =>
+        surface.MouseUp += (_, e) =>
         {
             var at = Local(e.Location);
             if (pressed != null && (pressed.Key == "slider" || pressed.Bounds.Contains(at)))
                 ProfilePanel.Activate(pressed, at.X, send);
             pressed = null;
+            surface.Capture = false;
         };
-        KeyPreview = true;
-        KeyDown += (_, e) =>
+        surface.MouseCaptureChanged += (_, _) => { if (!surface.Capture) pressed = null; };
+        // Let menu items retain ordinary keyboard navigation.
+        surface.TabStop = true;
+        surface.MouseDown += (_, _) => surface.Focus();
+        surface.PreviewKeyDown += (_, e) => { if (e.KeyCode is Keys.Left or Keys.Right) e.IsInputKey = true; };
+        surface.KeyDown += (_, e) =>
         {
-            if (e.KeyCode == Keys.Escape) Hide();
-            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) send("step", e.KeyCode == Keys.Left ? -1 : 1);
+            if (e.KeyCode is Keys.Left or Keys.Right) send("step", e.KeyCode == Keys.Left ? -1 : 1);
         };
-        _timer.Tick += (_, _) => { if (last != read()) Invalidate(); };
+        _timer.Tick += (_, _) =>
+        {
+            if (last != read()) surface.Invalidate();
+            var message = notice();
+            if (status.Text != message) { status.Text = message; status.ToolTipText = message; }
+        };
+        surface.Resize += (_, _) => surface.Invalidate();
         VisibleChanged += (_, _) => _timer.Enabled = Visible;
         _timer.Start();
     }
+    private sealed class ProfileSurface : Panel
+    {
+        public ProfileSurface() { SetStyle(ControlStyles.Selectable, true); DoubleBuffered = true; ResizeRedraw = true; }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing) _timer.Dispose();

@@ -153,11 +153,6 @@ try {
     $driverPackage = Join-Path $lab 'Backend\Driver'
     New-Item -ItemType Directory -Path (Join-Path $driverPackage 'bin\win64') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $lab 'Backend\SteamFrameH264Hook.dll') -Destination (Join-Path $driverPackage 'bin\win64\driver_steamframe.dll')
-    $resources = Join-Path $driverPackage 'resources'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CodecSwapper\DriverResources') -Destination $resources -Recurse -Force
-    foreach ($relative in @('settings\settingsschema.vrsettings', 'settings\default.vrsettings', 'localization\localization.json', 'localization\localization_en_us.json')) {
-        Get-Content -LiteralPath (Join-Path $resources $relative) -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop | Out-Null
-    }
     Set-Content -LiteralPath (Join-Path $driverPackage 'driver.vrdrivermanifest') -Encoding ASCII -Value '{"alwaysActivate": true, "name": "steamframe", "directory": "", "resourceOnly": false, "hmd_presence": []}'
     foreach ($file in @('CodecSwapper.exe', 'CodecLab\session_supervisor.py', 'CodecLab\link_slider.py', 'CodecLab\runtime\python.exe', 'CodecLab\Backend\hook_control.exe', 'CodecLab\Backend\SteamFrameH264Hook.dll', 'Native\SteamFrameEncoderProbe.dll', 'Native\SteamFrameBenchmark.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "Package is incomplete: $file is missing." }

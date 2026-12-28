@@ -1,5 +1,6 @@
 using CodecSwapper;
 using SteamFrame.Core;
+using System.Text.Json;
 
 namespace CodecSwapperTests;
 
@@ -12,30 +13,72 @@ public sealed class ProfileTests
     }
 
     [Fact]
-    public void Native_settings_only_stage_changed_fields_for_the_selected_profile()
+    public void Only_the_known_failed_v2_ssh_handshake_can_be_checked()
+    {
+        const string saved = """
+          {"protocol_version":1,"state":"error","active_codec":"Unknown","supervisor_revision":"profiles-stock72-v2",
+           "operation_id":"","last_result":{"ok":false,"error":"Frame administrator session ended before the expected response. SSH/sudo diagnostics: SSH connection failed."},
+           "stream_pid":0,"restoration_confirmed":false,"failure_phase":"Frame administrator handshake","recovery_errors":[],"root_exit_code":255}
+          """;
+        static bool Eligible(string text)
+        {
+            using var doc = JsonDocument.Parse(text);
+            return Av1StartupCheck.IsHandshakeFailure(doc.RootElement);
+        }
+        Assert.True(Eligible(saved));
+        Assert.False(Eligible(saved.Replace("255", "1")));
+        Assert.False(Eligible(saved.Replace("SSH connection failed", "Other error")));
+        Assert.False(Eligible(saved.Replace("administrator handshake", "codec activation")));
+        Assert.False(Eligible(saved.Replace("[]", "[\"rollback failed\"]")));
+        Assert.False(Eligible(saved.Replace("\"stream_pid\":0", "\"stream_pid\":1234")));
+        var updated = saved.Replace("profiles-stock72-v2", "paired-ssh-v3");
+        Assert.False(Eligible(updated));
+        Assert.True(Eligible(updated.Replace("\"stream_pid\"", "\"startup_unchanged\":true,\"stream_pid\"")));
+    }
+
+    [Fact]
+    public void Recovery_refuses_pending_or_unreadable_host_changes()
+    {
+        var directory = Directory.CreateTempSubdirectory("av1-startup-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "host-original.json");
+            Assert.True(Av1StartupCheck.HostSettingsReleased(path));
+            const string clean = """{"protocol_version":1,"original":{"targetBandwidth":500},"applied_preferred_refresh":null,"applied":null}""";
+            File.WriteAllText(path, clean);
+            Assert.True(Av1StartupCheck.HostSettingsReleased(path));
+            foreach (var dirty in new[] { "{", "{}", clean.Replace("null,", "90,"), clean.Replace("null}", "{}}") })
+            {
+                File.WriteAllText(path, dirty);
+                Assert.False(Av1StartupCheck.HostSettingsReleased(path));
+                Assert.Equal(dirty, File.ReadAllText(path));
+            }
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void The_recovery_control_cannot_apply_or_restart_a_stream()
+    {
+        var blocked = View(StreamCodec.Av1) with { Blocked = true, CanCheckFrame = true };
+        var controls = ProfilePanel.Controls(blocked);
+        Assert.True(controls.Single(x => x.Key == "check-frame").Enabled);
+        Assert.DoesNotContain(controls, x => x.Key is "restart" or "apply");
+        Assert.False(ProfilePanel.Controls(blocked with { Busy = true }).Single(x => x.Key == "check-frame").Enabled);
+        Assert.DoesNotContain(ProfilePanel.Controls(blocked with { CanCheckFrame = false }), x => x.Key == "check-frame");
+    }
+
+    [Fact]
+    public void Desktop_and_dashboard_stage_changes_without_mutating_saved_profiles()
     {
         var prefs = new FramePreferences();
         prefs.StoreProfile(StreamCodec.Av1, new(419, true, true, "cbr", 3, 4, 2, 10, 1));
-        var view = View(StreamCodec.Hevc);
-        var native = SteamVrPanel.Values(view, new HudSettings(), false);
-        Assert.DoesNotContain("automaticBandwidth", native.Keys);
-        Assert.DoesNotContain("targetBandwidth", native.Keys);
-        Assert.DoesNotContain("allowMultipleLinks", native.Keys);
-        Assert.False(SteamVrPanel.IsEdit(0, null, 1));
-        Assert.False(SteamVrPanel.IsEdit(1, 0, 0));
-        Assert.True(SteamVrPanel.IsEdit(0, 0, 1));
-        var result = SteamVrPanel.Merge(view, prefs, new Dictionary<string, int>
-            { ["useAv1"] = 1, ["preset"] = 6, ["gopSeconds"] = 3 });
-        Assert.Equal(StreamCodec.Av1, result.Codec);
-        Assert.Equal(new StreamProfile(419, true, true, "cbr", 6, 4, 2, 10, 3), result.Profile);
+        var view = View(StreamCodec.Av1, prefs.Profile(StreamCodec.Av1)) with { Saved = prefs.Profile(StreamCodec.Av1) };
+        var draft = ProfilePanel.Change(view, "preset", 6);
+        draft = ProfilePanel.Change(view with { Profile = draft }, "gop", 3);
+        Assert.Equal(new StreamProfile(419, true, true, "cbr", 6, 4, 2, 10, 3), draft);
         Assert.Equal(3, prefs.Profile(StreamCodec.Av1).Preset);
-        var edited = view with { Profile = result.Profile, Selected = result.Codec, Saved = prefs.Profile(result.Codec) };
-        Assert.Equal("Restart SteamVR", edited.ActionLabel);
-        var revert = SteamVrPanel.Merge(edited, prefs, new Dictionary<string, int> { ["useAv1"] = 0 });
-        Assert.Equal(StreamCodec.Hevc, revert.Codec);
-        Assert.Equal(view.Profile, revert.Profile);
-        var bad = SteamVrPanel.Merge(view, prefs, new Dictionary<string, int> { ["preset"] = 9 });
-        Assert.Equal(view.Profile, bad.Profile);
+        Assert.Equal("Restart SteamVR", (view with { Profile = draft }).ActionLabel);
     }
 
     [Fact]

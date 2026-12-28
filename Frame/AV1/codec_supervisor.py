@@ -93,12 +93,26 @@ def atomic_json(path,value):
 def configure_root_input(pipe):
  """SSH/sudo and the root helper share stdin; send LF, never Windows CRLF."""
  pipe.reconfigure(newline='\n')
+def paired_target(host,stock72):
+ """Use only the paired address chosen in Frame connection. Legacy trials stay on the dongle."""
+ if type(host) is not str or not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?',host) or '..' in host:
+  raise ValueError('Use the paired Frame address')
+ if not stock72 and host!='10.35.78.1':raise ValueError('The legacy trial needs the paired dongle')
+ return 'steamos@'+host
+def paired_options(config):
+ known=config['ssh_known_hosts'].replace('\\','/')
+ if any(c in known for c in '"\r\n'):raise ValueError('Invalid paired host key path')
+ return ['-F','NUL','-i',config['ssh_key'],'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
+  '-o','UserKnownHostsFile="'+known+'"','-o','GlobalKnownHostsFile=NUL','-o','ConnectTimeout=5','-o','ConnectionAttempts=1']
 def root_stderr_category(line):
  """Classify known SSH/sudo/helper errors without recording remote text or credentials."""
  value=line.casefold()
  if 'host key verification failed' in value or 'remote host identification has changed' in value:return 'SSH host key verification failed'
  if 'permission denied (' in value or 'no supported authentication methods' in value:return 'SSH key authentication rejected'
- if 'connection timed out' in value or 'connection refused' in value or 'no route to host' in value:return 'SSH connection failed'
+ if 'could not resolve hostname' in value:return 'SSH address did not resolve'
+ if 'connection timed out' in value:return 'SSH connection timed out'
+ if 'connection refused' in value:return 'SSH connection refused'
+ if 'no route to host' in value or 'network is unreachable' in value:return 'SSH route unavailable'
  if 'sorry, try again' in value or 'incorrect password' in value or 'authentication failure' in value:return 'sudo authentication rejected'
  if 'a password is required' in value or 'no password was provided' in value or 'unable to read password' in value:return 'sudo password input failed'
  if 'not in the sudoers' in value or 'not allowed to execute' in value:return 'sudo authorization rejected'
@@ -171,13 +185,14 @@ def codec_host_values(codec,target,original,stock72=False,automatic=False,links=
 class Supervisor:
  def __init__(self,directory,config):
   validate_mode(config['initial_codec'],config['target_mbps'],config['fps'])
-  if config.get('protocol_version')!=1 or config.get('ssh_host')!='10.35.78.1':raise ValueError('Use the paired dedicated-dongle Frame')
+  if config.get('protocol_version')!=1:raise ValueError('Invalid protocol version')
   self.directory=directory.resolve();self.directory.mkdir(parents=True,exist_ok=True)
   self.requests=self.directory/'requests';self.requests.mkdir(exist_ok=True)
   # This AV1 companion is packaged in CodecLab/AV1, independently of the legacy H.264 service.
   self.package=pathlib.Path(__file__).resolve().parent
   self.backend=self.package/'Backend';self.config=config
   self.stock72=(self.package/'root_stock72.py').is_file()
+  self.destination=paired_target(config.get('ssh_host'),self.stock72)
   self.stream_options=stream_options(config) if self.stock72 else (False,False,config['target_mbps'])
   self.encoder_options=encoder_options(config if self.stock72 else {})
   self.gop_seconds=av1_gop_seconds(str(config.get('gop_seconds',os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'))),self.stock72)
@@ -189,8 +204,7 @@ class Supervisor:
    if not path.is_absolute() or not path.is_file():raise ValueError('Paired SSH files are unavailable')
   windows=pathlib.Path(os.environ['SystemRoot'])/'System32'
   self.ssh=windows/'OpenSSH/ssh.exe';self.scp=windows/'OpenSSH/scp.exe'
-  self.options=['-i',config['ssh_key'],'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
-   '-o','UserKnownHostsFile='+config['ssh_known_hosts'],'-o','ConnectTimeout=3']
+  self.options=paired_options(config)
   self.steam=pathlib.Path(config.get('steam_root',r'C:\Program Files (x86)\Steam')).resolve()
   self.vr=pathlib.Path(config.get('steamvr_root',str(self.steam/'steamapps/common/SteamVR'))).resolve()/'bin/win64'
   if not (self.steam/'steam.exe').is_file() or not (self.vr/'vrserver.exe').is_file():raise ValueError('SteamVR installation unavailable')
@@ -202,7 +216,7 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'profiles-stock72-v2','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'paired-ssh-v3','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'output_bit_depth':self.output_bit_depth,'stream_pid':0,'maximum_h264_mbps':500}
   self.status.update(live_bandwidth=self.stock72 and config.get('live_bandwidth',False),automatic_bandwidth=self.stream_options[0],allow_multiple_links=self.stream_options[1],
    manual_mbps=self.stream_options[2],encoder_options=self.encoder_options)
@@ -223,7 +237,7 @@ class Supervisor:
   p=subprocess.run(list(map(str,args)),input=input,capture_output=True,text=True,timeout=timeout,creationflags=subprocess.CREATE_NO_WINDOW)
   if p.returncode:raise RuntimeError('A paired codec command failed; check connection and installation.')
   return p.stdout.strip()
- def frame(self,script,timeout=12):return self.command([self.ssh,*self.options,'steamos@10.35.78.1','python3 -'],input=script,timeout=timeout)
+ def frame(self,script,timeout=12):return self.command([self.ssh,*self.options,self.destination,'python3 -'],input=script,timeout=timeout)
  def cef(self,which):
   expression=(self.package/(which+'_stream.js')).read_text()
   script=(self.package/'frame_cef_stdio.py').read_text().replace('__EXPRESSION_BASE64__',base64.b64encode(expression.encode()).decode())
@@ -296,7 +310,7 @@ class Supervisor:
     'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate/steam-frame-av1-lab.ko'])
    root_command="sudo -k -S -p '' /usr/bin/python3 /tmp/steam-frame-av1-lab-20261011/root_session.py"
   self.root_started=time.monotonic()
-  self.root=subprocess.Popen([str(self.ssh),'-T',*self.options,'steamos@10.35.78.1',root_command],
+  self.root=subprocess.Popen([str(self.ssh),'-T',*self.options,self.destination,root_command],
    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
   configure_root_input(self.root.stdin)
   def replies():
@@ -726,12 +740,13 @@ class Supervisor:
     self.update(state='closed',message='Temporary codec session closed; HEVC restored.' if self.restart_on_close or not self.authenticated
      else 'Temporary codec session closed after SteamVR exited; HEVC settings restored.',last_result={'ok':True},restoration_confirmed=self.restoration_confirmed)
 
-def failure_status(phase,reason,restored=False,recovery_errors=None,root_exit_code=None):
+def failure_status(phase,reason,restored=False,recovery_errors=None,root_exit_code=None,unchanged=False):
  message='Codec service could not complete at '+phase+'. '+reason
  if restored:
   message+=' Stock VRLink and saved HEVC settings were restored; presentation is not verified.'
  if recovery_errors:message+=' Recovery: '+'; '.join(recovery_errors)[:1600]
- return {'state':'closed' if restored else 'error','active_codec':'HEVC' if restored else 'Unknown',
+ checkable=bool(unchanged and phase=='Frame administrator handshake' and not restored and not recovery_errors and root_exit_code in (1,255))
+ return {'state':'closed' if restored else 'error','active_codec':'HEVC' if restored else 'Unknown','startup_unchanged':checkable,
          'message':message,'last_result':{'ok':False,'error':reason},'restoration_confirmed':bool(restored),
          'failure_phase':phase,'recovery_errors':recovery_errors or [],'root_exit_code':root_exit_code}
 
@@ -757,7 +772,8 @@ def main():
  except Exception as error:
   supervisor.stop_heartbeat.set()
   reason=diagnostic_error(error)
-  supervisor.update(**failure_status(supervisor.phase,reason,supervisor.restoration_confirmed,supervisor.recovery_errors,supervisor.root_exit_code))
+  untouched=supervisor.stock72 and not supervisor.authenticated and supervisor.host_state is None and not supervisor.experimental and supervisor.pid==0
+  supervisor.update(**failure_status(supervisor.phase,reason,supervisor.restoration_confirmed,supervisor.recovery_errors,supervisor.root_exit_code,untouched))
   raise SystemExit(1)
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()

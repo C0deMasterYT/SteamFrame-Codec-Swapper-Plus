@@ -27,7 +27,7 @@ public sealed partial class TrayApp
         _ = ReadCapAsync();
         _statsService.Sampled += (sample, _) => _lastSample = sample;
         _steamVrSeen = OpenVrOverlayApi.IsVrServerRunning();
-        _hudTimer.Tick += (_, _) => { FollowSteamVrStart(); RefreshHudWidth(); PushHudView(); _ = PollSteamVrPanelAsync(); };
+        _hudTimer.Tick += (_, _) => { FollowSteamVrStart(); RefreshHudWidth(); PushHudView(); };
         _hudTimer.Start();
         ApplyHudEnabled();
     }
@@ -305,10 +305,7 @@ public sealed partial class TrayApp
         {
             app._hudSettings.Enabled = false;
             app.ApplyHudEnabled();
-            app._icon.BalloonTipTitle = "VR HUD hidden";
-            app._icon.BalloonTipText = (app._hudSettings.AutoShow ? "It comes back when SteamVR starts again, or now from" : "Show it again from") + " the tray menu: VR HUD > Show HUD on a controller.";
-            app._icon.BalloonTipIcon = ToolTipIcon.Info;
-            app._icon.ShowBalloonTip(6000);
+            app.Balloon("VR HUD hidden", "Show it again from VR HUD in Codec Swapper or the dashboard.", ToolTipIcon.Info);
             return Task.CompletedTask;
         }
 

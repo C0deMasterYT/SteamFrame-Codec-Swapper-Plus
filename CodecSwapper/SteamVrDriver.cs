@@ -18,6 +18,16 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr", "openvrpaths.vrpath"), null,
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamFrameTray", "Driver"));
 
+    // Remove only the four resources shipped by the retired Codec Swapper settings page.
+    // This folder is our own registered external driver, never Valve's vrlink directory.
+    private static readonly string[] RetiredPanelFiles =
+    [
+        "resources/settings/settingsschema.vrsettings",
+        "resources/settings/default.vrsettings",
+        "resources/localization/localization.json",
+        "resources/localization/localization_en_us.json"
+    ];
+
     private string InstalledDll => Path.Combine(installDirectory, "bin", "win64", "driver_steamframe.dll");
 
     public bool PackageAvailable => File.Exists(Path.Combine(packageDirectory, "bin", "win64", "driver_steamframe.dll"));
@@ -38,6 +48,9 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
                 if (!File.Exists(installed) || !FilesEqual(source, installed)) return SteamVrDriverState.Outdated;
             }
         }
+        if (PackageAvailable && RetiredPanelFiles.Any(relative =>
+                !File.Exists(Path.Combine(packageDirectory, relative)) && File.Exists(Path.Combine(installDirectory, relative))))
+            return SteamVrDriverState.Outdated;
         return SteamVrDriverState.Installed;
     }
 
@@ -98,6 +111,9 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, true);
         }
+        foreach (var relative in RetiredPanelFiles)
+            if (!File.Exists(Path.Combine(packageDirectory, relative)) && File.Exists(Path.Combine(installDirectory, relative)))
+                File.Delete(Path.Combine(installDirectory, relative));
     }
 
     private static bool FilesEqual(string a, string b)

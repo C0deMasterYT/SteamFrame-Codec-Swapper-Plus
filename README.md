@@ -26,20 +26,22 @@ This forked repository uses AI generated code. I don't like using AI for coding 
 2. **Build this branch** using the [Windows build instructions](docs/stream-profiles.md) or extract the whole matching package. Keep the CodecLab and Native folders beside CodecSwapper.exe.
 3. **Run CodecSwapper.exe** from that folder. Local builds are unsigned. Check the source and location before launching.
 4. **Follow the setup window.** The app shows the Frame's fingerprint to trust once, creates its own SSH key and asks for the Frame password once. The password goes to Windows Credential Manager only after the Frame accepts it; it is never written to a file.
-5. With SteamVR closed, use **SteamVR driver → Install (or update)** in the tray for the SteamVR settings page and H.264 and HEVC encoder options. Update any older Codec Swapper driver.
-6. Open **SteamVR Settings → Codec Swapper**, the **Codec Swapper** dashboard tab or **Stream and encoder settings** in the tray. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
+5. With SteamVR closed, use **Drivers → SteamVR driver → Install (or update)** in the desktop window for H.264 and HEVC encoder options. Updating removes the retired Codec Swapper settings page.
+6. Use the main desktop window or the **Codec Swapper** dashboard tab. SteamVR Settings keeps the Steam Link page. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
+
+The desktop opens on launch. Minimize it to the taskbar to keep codec management and the VR dashboard running. Closing it or choosing App → Exit requests codec restoration and closes the app. There is no system tray menu. The dashboard remains available even with the wrist HUD hidden.
 
 ## Bitrate and multi-link
 
 Manual and Auto control Steam Link's bandwidth policy. The expanded slider is available in Codec Swapper and can also be installed in Steam Link's own settings. Auto remembers the manual slider value and lets Steam Link choose its target. Choose **Allow** to permit the dongle and router together, **Off** to disable multi-link or **Follow Steam Link** to leave the existing setting alone. Permission to use two links does not confirm traffic on both.
 
-For higher limits on supported drivers, close SteamVR and open **Steam Link driver limits** in the tray. Choose **Install 500 Mbps driver ceiling** or **Install 1,000 Mbps driver ceiling** and confirm. The second option also sets the built-in Steam Link target slider to 25–500 Mbps on recognized settings layouts. It leaves the Auto toggle intact. On wildcard menus it adds an explicit slider and keeps the dynamic controls. Check for a duplicate slider on your SteamVR version. For a separate slider install, choose **Set Steam Link slider to 500 Mbps**. The app restores a verified 500 Mbps override before upgrading it. Use **Restore original driver** to restore the driver and **Restore Steam Link slider** to undo the separate slider change. Recheck after SteamVR updates.
+For higher limits on supported drivers, close SteamVR and open **Drivers → Steam Link driver limits** in the desktop window. Choose **Install 500 Mbps driver ceiling** or **Install 1,000 Mbps driver ceiling** and confirm. The second option also sets the built-in Steam Link target slider to 25–500 Mbps on recognized settings layouts. It leaves the Auto toggle intact. On wildcard menus it adds an explicit slider and keeps the dynamic controls. Check for a duplicate slider on your SteamVR version. For a separate slider install, choose **Set Steam Link slider to 500 Mbps**. The app restores a verified 500 Mbps override before upgrading it. Use **Restore original driver** to restore the driver and **Restore Steam Link slider** to undo the separate slider change. Recheck after SteamVR updates.
 
 The driver ceiling is independent of throughput and encoder limits. H.264 remains capped at 500 Mbps. With AV1, a manual request of 500 Mbps allows up to 480 Mbps at the encoder. HEVC Auto can accept higher requests where the driver and encoder support them. No mode forces Steam Link to saturate the network.
 
 ## AV1 on stock SteamOS 7.2
 
-AV1 requires a supported NVIDIA AV1 encoder and exact matching kernel, Iris module, firmware and Frame client fingerprints. Use the trusted dongle SSH address (10.35.78.1) for setup even with multi-link enabled. A desktop prompt collects the Frame password for this session. A SteamVR restart can close a running game.
+AV1 requires a supported NVIDIA AV1 encoder and matching kernel, Iris module, firmware and Frame client fingerprints. In **Frame connection**, pair the dongle address (`10.35.78.1`) or a reachable Wi-Fi address for the same headset. Stock 7.2 AV1 checks that SSH connection before asking for the Frame password. Steam Link manages the streaming links separately. A SteamVR restart can close a running game.
 
 AV1 uses the stock decoder with a temporary Frame client mount. The 10-bit option controls AV1 output from the existing 8-bit input. This does not turn on HDR. Returning to HEVC or exiting SteamVR restores the client and session-owned settings. The session retains its 90-minute warning and later automatic recovery. If recovery is unconfirmed, stop and inspect the [session status and recovery checks](docs/stream-profiles.md) before retrying.
 
@@ -49,6 +51,7 @@ AV1 uses the stock decoder with a temporary Frame client mount. The 10-bit optio
 |---|---|
 | Windows warns about the app | It is unsigned. *More info → Run anyway*. |
 | The app can't reach the Frame | Check the address (`frame` on Wi-Fi, `10.35.78.1` with the dongle), that Developer Mode is on and the password is set. Your codec choice is applied when the Frame comes back. |
+| Check recovery after an SSH handshake failure | Wake the Frame and open **Check Frame** in the main window. A successful read-only check archives the failed startup record. Review the profile before restarting. If the button is absent or verification fails, keep the session files and follow the [recovery checks](docs/stream-profiles.md#recovery-evidence). |
 | H.264 is refused | The Frame's client changed in a way the app does not recognise. Default (HEVC) keeps working; look for a new version on the Releases page. |
 | Driver not recognised or override unavailable | Open **Steam Link driver limits → Driver details** and check the DLL path, build and verification result. This checks the optional bitrate override separately from codec setup. Keep the backups and receipts. If both limits already show a custom value, use the original patcher's restore option before installing a different override. |
 | After a SteamVR update H.264 or the high bitrate stops working | Install the SteamVR driver and the bitrate patch again, or choose Default (HEVC). |
@@ -56,7 +59,7 @@ AV1 uses the stock decoder with a temporary Frame client mount. The 10-bit optio
 | AV1 capability query reports 10-bit unsupported | The installed NVIDIA driver/GPU does not advertise the required NVENC AV1 capability; the Main10 test will fail closed. |
 | PC-side AV1 encodes but Frame playback fails | The PC backend test does not validate the Frame's AV1 decoder or client. Keep the stock HEVC path and do not install unverified headset binaries. |
 
-Logs are in `%LOCALAPPDATA%\CodecSwapper` (tray menu → **Open logs folder**). Attach `tray.log` when you report an issue.
+Logs are in `%LOCALAPPDATA%\CodecSwapper` (**Logs → Open logs folder**). Attach `tray.log` when you report an issue.
 
 ## Learn more
 

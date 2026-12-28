@@ -53,6 +53,33 @@ public sealed class SteamVrDriverTests : IDisposable
     }
 
     [Fact]
+    public void Updating_removes_only_retired_codec_swapper_page_resources()
+    {
+        _driver.Install();
+        string[] retired = ["resources/settings/settingsschema.vrsettings",
+            "resources/settings/default.vrsettings", "resources/localization/localization.json",
+            "resources/localization/localization_en_us.json"];
+        foreach (var relative in retired)
+        {
+            var path = Path.Combine(Installed, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "old Codec Swapper page");
+        }
+        var unrelated = Path.Combine(Installed, "resources", "keep.txt");
+        File.WriteAllText(unrelated, "keep");
+        var valve = Path.Combine(_root, "drivers", "vrlink", retired[0]);
+        Directory.CreateDirectory(Path.GetDirectoryName(valve)!);
+        File.WriteAllText(valve, "Steam Link");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.All(retired, relative => Assert.False(File.Exists(Path.Combine(Installed, relative))));
+        Assert.Equal("keep", File.ReadAllText(unrelated));
+        Assert.Equal("Steam Link", File.ReadAllText(valve));
+        Assert.Equal(SteamVrDriverState.Installed, _driver.Inspect());
+        Assert.Single(_calls);
+    }
+
+    [Fact]
     public void Installing_or_removing_also_unregisters_the_folder_used_before_the_rename()
     {
         Directory.CreateDirectory(Legacy);

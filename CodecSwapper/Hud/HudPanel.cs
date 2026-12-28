@@ -207,7 +207,7 @@ public static class HudPanel
             g.DrawString("HUD style (Watch & HUD: a round watch on the controller opens it)", normal, white, 22, 130);
             if (view.Watch) g.DrawString("The opened panel is always fully active. The controls only follow\nthe laser or the dashboard in the HUD only style.", small, grey, 22, 204);
             else g.DrawString("Show the controls when", normal, white, 22, 206);
-            g.DrawString("Hide HUD takes the HUD away until SteamVR starts again. Turn it back on in the\ntray menu: VR HUD > Show HUD on a controller.", small, grey, 22, 540);
+            g.DrawString("Hide HUD takes the HUD away until SteamVR starts again. Turn it back on in the\ndesktop menu: VR HUD > Show HUD on a controller.", small, grey, 22, 540);
         }
         else
         {

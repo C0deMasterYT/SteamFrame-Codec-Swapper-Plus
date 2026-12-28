@@ -9,6 +9,7 @@ public sealed partial class TrayApp
     private StreamCodec? _editing;
     private StreamProfile? _draft;
     private string _profileNotice = "";
+    private string _frameCheckNotice = "";
     private long _followAfter;
     private int? _driverLimit;
     private int? _pendingWidth;
@@ -36,10 +37,13 @@ public sealed partial class TrayApp
         var saved = _preferences.Profile(selected);
         var draft = _draft ?? saved;
         var blocked = _av1Status.Orphaned || _av1Status.Stale;
-        var notice = blocked ? _av1Status.Message : _profileNotice;
-        return new(ActiveCodec, selected, draft, saved, _busy || _av1Status.Busy,
+        var notice = _av1Status.CanCheckFrame
+            ? (_frameCheckNotice.Length > 0 ? _frameCheckNotice :
+                "AV1 stopped during SSH startup. Choose Check Frame to verify stock VRLink and the saved settings before retrying.")
+            : blocked ? _av1Status.Message : _profileNotice;
+        return new(ActiveCodec, selected, draft, saved, _busy || _exiting || _av1Status.Busy || _controller.Current.State is TrayState.Arming or TrayState.Disarming,
             _av1Trial.UsesStock72 && _av1Trial.IsPackaged(out _), blocked, _driverLimit, notice,
-            ActiveCodec == StreamCodec.H264 ? Math.Min(_hudWidth, StreamWidth.H264Limit) : _hudWidth, _pendingWidth, _linksAllowed, _display ? DisplayState() : null, _av1Status.LiveBandwidth);
+            ActiveCodec == StreamCodec.H264 ? Math.Min(_hudWidth, StreamWidth.H264Limit) : _hudWidth, _pendingWidth, _linksAllowed, _display ? DisplayState() : null, _av1Status.LiveBandwidth, _av1Status.CanCheckFrame);
     }
 
     private Task<EncoderSnapshot> ReadStreamOutputAsync()
@@ -88,7 +92,7 @@ public sealed partial class TrayApp
 
     private async Task RefreshStreamAsync()
     {
-        if (_busy || _reading) return;
+        if (_busy || _exiting || _reading) return;
         _reading = true;
         try
         {
@@ -116,11 +120,10 @@ public sealed partial class TrayApp
 
     private void ShowProfiles(StreamCodec? codec = null, StreamProfile? draft = null)
     {
-        _display = false;
         if (codec is { } selection) Edit(selection, draft ?? _preferences.Profile(selection));
-        if (_profileWindow is null || _profileWindow.IsDisposed)
-            _profileWindow = new ProfileWindow(ProfileView, ProfileAction);
+        if (_profileWindow is null || _profileWindow.IsDisposed) return;
         _profileWindow.Show();
+        if (_profileWindow.WindowState == FormWindowState.Minimized) _profileWindow.WindowState = FormWindowState.Normal;
         _profileWindow.Activate();
         _ = ReadCapAsync();
     }
@@ -152,14 +155,16 @@ public sealed partial class TrayApp
         if (key == "discard")
         {
             _pendingWidth = null; _editing = null; _draft = null; _profileNotice = "";
-            _rateMenu.Text = "Stream and encoder settings…";
             return;
         }
         if (key == "later")
         {
             _profileNotice = "Pending. Choose Apply or Restart when you are ready.";
-            _profileWindow?.Hide();
-            _rateMenu.Text = "Pending stream changes…";
+            return;
+        }
+        if (key == "check-frame" && view.Blocked && view.CanCheckFrame)
+        {
+            _ = RunAsync(CheckFrameAsync);
             return;
         }
         if (view.Blocked) return;
@@ -227,6 +232,23 @@ public sealed partial class TrayApp
         ApplyHudEnabled();
     }
 
+    private async Task CheckFrameAsync()
+    {
+        try
+        {
+            if (!_setup.IsConfigured()) throw new InvalidOperationException("Complete Frame connection under Frame, then check again.");
+            _frameCheckNotice = "Checking the paired headset and saved settings…";
+            await _av1Trial.CheckFailedStartAsync(_preferences);
+            _frameCheckNotice = "";
+            _profileNotice = "Stock VRLink and Iris verified. No pending host changes. Select AV1 and review your settings.";
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _frameCheckNotice = error.Message + " Check Frame connection under Frame.";
+        }
+        finally { RefreshAv1Menu(); }
+    }
+
     private async Task ApplyProfileAsync(ProfileView view)
     {
         var next = view.Profile;
@@ -259,10 +281,22 @@ public sealed partial class TrayApp
             else if (selected == StreamCodec.Av1)
             {
                 if (!_av1Trial.IsPackaged(out var why)) throw new InvalidOperationException(why);
-                if (!_av1Trial.UsesStock72 || !_setup.IsConfigured() || _preferences.SshHost != "10.35.78.1")
-                    throw new InvalidOperationException("AV1 requires the stock 7.2 package and trusted dongle SSH setup at 10.35.78.1.");
+                if (!_av1Trial.UsesStock72 || !_setup.IsConfigured())
+                    throw new InvalidOperationException("AV1 requires the stock 7.2 package and a paired address in Frame connection.");
                 if (_driver.Inspect() == SteamVrDriverState.Outdated)
                     throw new InvalidOperationException("Close SteamVR and update the Codec Swapper driver before starting AV1.");
+                _frameCheckNotice = "";
+                _profileNotice = $"Checking paired SSH at {_preferences.SshHost}…";
+                try
+                {
+                    var response = await FrameSsh.ExecuteAsync(_preferences, "print('frame-ready')\n", CancellationToken.None);
+                    if (response.Trim() != "frame-ready") throw new IOException("Unexpected Frame reply.");
+                }
+                catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or ArgumentException)
+                {
+                    _profileNotice = $"Paired SSH at {_preferences.SshHost} failed. Wake the Frame and check Frame connection under Frame. The stream was left alone.";
+                    return;
+                }
                 _profileNotice = "Confirm the Frame password on the PC.";
                 var password = PromptDialog.Ask("Frame administrator password",
                     "AV1 temporarily mounts the verified Frame client and restarts SteamVR. The password is used once over trusted SSH and is not saved.", true);
@@ -301,7 +335,7 @@ public sealed partial class TrayApp
             _preferences.StoreProfile(selected, next);
             await _preferences.SaveAsync(AppData.SettingsPath);
             _pendingWidth = null; _editing = null; _draft = null;
-            _rateMenu.Text = "Stream and encoder settings…";
+
             if (selected != StreamCodec.Av1) _profileNotice = "Settings saved.";
             await ReadCapAsync();
         }

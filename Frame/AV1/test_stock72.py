@@ -10,6 +10,18 @@ from stock72 import root_stock72 as stock
 
 
 class Stock72Tests(unittest.TestCase):
+    def test_startup_check_is_read_only_and_requires_stock_iris_and_client(self):
+        with patch.object(stock, 'stock_guard') as guard, patch.object(stock.Session, 'stock_client') as client, \
+             patch.object(stock.Session, 'prepare') as prepare, patch.object(stock.Session, 'cleanup') as cleanup:
+            self.assertEqual(stock.check_stock_read_only(), 'stock-verified')
+            client.side_effect = RuntimeError('unexpected mount')
+            self.assertEqual(stock.check_stock_read_only(), 'stock-unverified')
+            client.side_effect = None
+            guard.side_effect = OSError('unavailable')
+            self.assertEqual(stock.check_stock_read_only(), 'stock-unverified')
+            prepare.assert_not_called()
+            cleanup.assert_not_called()
+
     def test_capture_capability_query_reports_formats_without_mutation(self):
         session = stock.Session()
         with patch.object(stock, 'stock_guard'), patch.object(stock, 'command', return_value="[0]: 'NV12'\n[1]: 'Q10C'\n[2]: 'P010'") as command:

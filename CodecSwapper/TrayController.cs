@@ -37,7 +37,7 @@ public sealed class TrayController
     private readonly Func<Task> _save;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _wasLive;
-    public const string DriverNeeded = "H.264 needs the SteamVR driver, which is not installed (or not this version). Install it from the tray menu: SteamVR driver, with SteamVR closed.";
+    public const string DriverNeeded = "H.264 needs the SteamVR driver, which is not installed (or not this version). Install it from the desktop menu: Drivers > SteamVR driver, with SteamVR closed.";
     private readonly Func<bool>? _driverInstalled;
     private int? _lastSteamVr;
     private DateTime _ownWriteUntil;

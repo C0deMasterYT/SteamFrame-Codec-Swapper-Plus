@@ -3,6 +3,32 @@ import io,json,os,pathlib,queue,sys,tempfile,threading,unittest,uuid
 from unittest.mock import MagicMock,Mock,patch
 import codec_supervisor as service
 class CodecProtocolTests(unittest.TestCase):
+ def test_stock_uses_the_paired_address_and_legacy_keeps_the_dongle(self):
+  for host in ('frame','frame.local','10.35.78.1','192.168.1.52'):
+   self.assertEqual(service.paired_target(host,True),'steamos@'+host)
+  self.assertEqual(service.paired_target('10.35.78.1',False),'steamos@10.35.78.1')
+  with self.assertRaises(ValueError):service.paired_target('frame',False)
+  for host in (None,'','-V','bad@frame','frame:22','frame\n','host..test','a'*254,'host name'):
+   with self.assertRaises(ValueError):service.paired_target(host,True)
+ def test_ssh_options_use_the_pinned_setup_files(self):
+  options=service.paired_options({'ssh_key':'test-key','ssh_known_hosts':r'C:\Users\A B\hosts'})
+  self.assertIn('UserKnownHostsFile="C:/Users/A B/hosts"',options)
+  for value in ('GlobalKnownHostsFile=NUL','StrictHostKeyChecking=yes','BatchMode=yes','IdentitiesOnly=yes'):
+   self.assertIn(value,options)
+  with self.assertRaises(ValueError):service.paired_options({'ssh_key':'key','ssh_known_hosts':'a"\n'})
+ def test_handshake_marker_is_not_a_restoration_claim(self):
+  for phase,code,errors,unchanged,eligible in (
+    ('Frame administrator handshake',255,[],True,True),('Frame administrator handshake',1,[],True,True),
+    ('Frame administrator handshake',255,['wait failed'],True,False),('Frame administrator handshake',None,[],True,False),
+    ('Frame administrator handshake',255,[],False,False),('Frame codec activation',255,[],True,False)):
+   status=service.failure_status(phase,'SSH interrupted',False,errors,code,unchanged)
+   self.assertIs(status['startup_unchanged'],eligible)
+   self.assertFalse(status['restoration_confirmed'])
+   self.assertEqual(status['state'],'error')
+ def test_ssh_connection_diagnostics_distinguish_failures_without_logging_remote_text(self):
+  for line,category in [('Connection timed out','SSH connection timed out'),('Connection refused','SSH connection refused'),
+                        ('No route to host','SSH route unavailable'),('Could not resolve hostname','SSH address did not resolve')]:
+   self.assertEqual(service.root_stderr_category('ssh: private-host '+line),category)
  def test_live_sample_uses_completed_output_and_checks_pid(self):
   instance=object.__new__(service.Supervisor);instance.pid=11
   state=dict(pid=11,locks=67,encodes=72,bytes=2219,bitstream_bit_depth=10,errors=0,unrelated='ignored')

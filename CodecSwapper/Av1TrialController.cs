@@ -4,6 +4,58 @@ using SteamFrame.Core;
 
 namespace CodecSwapper;
 
+/// <summary>Only a failed initial SSH handshake is eligible for a read-only stock check.
+/// Inventory, preparation, stream and rollback failures always keep their recovery lock.</summary>
+public static class Av1StartupCheck
+{
+    public static bool IsHandshakeFailure(JsonElement status)
+    {
+        static bool Has(JsonElement obj, string name, JsonValueKind kind) =>
+            obj.TryGetProperty(name, out var value) && value.ValueKind == kind;
+        static string? Text(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        static int? Number(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var v) ? v : null;
+        if (status.ValueKind != JsonValueKind.Object || Number(status, "protocol_version") != 1 ||
+            Text(status, "state") != "error" || Text(status, "active_codec") != "Unknown" ||
+            Text(status, "failure_phase") != "Frame administrator handshake" ||
+            Text(status, "operation_id") != "" || Number(status, "stream_pid") != 0 ||
+            !Has(status, "restoration_confirmed", JsonValueKind.False) ||
+            !Has(status, "recovery_errors", JsonValueKind.Array) || status.GetProperty("recovery_errors").GetArrayLength() != 0 ||
+            !Has(status, "last_result", JsonValueKind.Object) || status.TryGetProperty("output_sample", out _))
+            return false;
+        var result = status.GetProperty("last_result");
+        if (!Has(result, "ok", JsonValueKind.False)) return false;
+        var exit = Number(status, "root_exit_code");
+        return Text(status, "supervisor_revision") switch
+        {
+            "paired-ssh-v3" => exit is 1 or 255 && Has(status, "startup_unchanged", JsonValueKind.True),
+            // Older packages did not record the explicit no-changes flag.
+            "profiles-stock72-v2" => exit == 255 && !status.TryGetProperty("startup_unchanged", out _) &&
+                Text(result, "error") == "Frame administrator session ended before the expected response. SSH/sudo diagnostics: SSH connection failed.",
+            _ => false
+        };
+    }
+
+    public static bool HostSettingsReleased(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > 65536) return false;
+            using var document = JsonDocument.Parse(stream);
+            var saved = document.RootElement;
+            return saved.GetProperty("protocol_version").GetInt32() == 1 &&
+                   saved.GetProperty("original").ValueKind == JsonValueKind.Object &&
+                   saved.GetProperty("applied").ValueKind == JsonValueKind.Null &&
+                   saved.GetProperty("applied_preferred_refresh").ValueKind == JsonValueKind.Null;
+        }
+        catch (FileNotFoundException) { return true; } // The first attempt never wrote a journal.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or
+            KeyNotFoundException or FormatException or InvalidOperationException) { return false; }
+    }
+}
+
 /// <summary>
 /// Controls the separately packaged, temporary AV1 Frame trial. It deliberately
 /// does not share the legacy H.264 supervisor's status files or request protocol.
@@ -91,6 +143,8 @@ internal sealed class Av1TrialController
                 throw new InvalidDataException("Stock restoration was not confirmed.");
             var orphaned = !closed && !ownerAlive;
             var stale = !closed && ownerAlive && (heartbeatAge > 6 || heartbeatAge < -2);
+            var checkable = UsesStock72 && orphaned && Av1StartupCheck.IsHandshakeFailure(root) &&
+                Av1StartupCheck.HostSettingsReleased(Path.Combine(_sessionDirectory, "host-original.json"));
             var detail = stale
                 ? message + " AV1 service heartbeat is stale. Do not start another trial; inspect the Frame and SteamVR before proceeding."
                 : orphaned
@@ -98,6 +152,7 @@ internal sealed class Av1TrialController
                     : message;
             return new(state, codec, detail, pid, created, target, fps,
                 Live: !closed && ownerAlive, Orphaned: orphaned, Stale: stale,
+                CanCheckFrame: checkable,
                 LiveBandwidth: UsesStock72 && state == "ready" && codec == "AV1" && target == Stock72MaxTargetMbps &&
                     root.TryGetProperty("live_bandwidth", out var dynamicRate) && dynamicRate.ValueKind == JsonValueKind.True);
         }
@@ -154,6 +209,27 @@ internal sealed class Av1TrialController
             InvalidOperationException or KeyNotFoundException or FormatException) { return gap; }
     }
 
+    public async Task CheckFailedStartAsync(FramePreferences preferences, CancellationToken token = default)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            var before = ReadStatus();
+            if (!before.CanCheckFrame) throw new InvalidOperationException("This failure needs manual recovery inspection.");
+            var helper = await File.ReadAllTextAsync(Path.Combine(_packageDirectory, "root_stock72.py"), token);
+            var reply = await FrameSsh.ExecuteAsync(preferences, helper, token);
+            if (reply.Trim() != "stock-verified")
+                throw new InvalidOperationException("Could not verify stock Iris and unmounted VRLink. The recovery lock remains in place.");
+            // The Python owner uses this same file for its entire lifetime. Exclude a concurrent
+            // start, then re-read the owner, failure and host journal before archiving anything.
+            using var lease = File.Open(Path.Combine(_sessionDirectory, "owner.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            if (ReadStatus() != before) throw new InvalidOperationException("The session changed during recovery. Check it again.");
+            var archive = Path.Combine(_sessionDirectory, $"failed-handshake-{before.OwnerPid}-{Guid.NewGuid():N}.json");
+            File.Move(Path.Combine(_sessionDirectory, "status.json"), archive, false);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<Av1TrialSnapshot> StartAsync(FramePreferences preferences, SteamPaths steamPaths,
         string password, CancellationToken cancellationToken = default)
     {
@@ -161,8 +237,8 @@ internal sealed class Av1TrialController
             password.Contains('\r') || password.Contains('\n'))
             throw new ArgumentException("Enter the Frame administrator password.", nameof(password));
         if (!IsPackaged(out var packageError)) throw new InvalidOperationException(packageError);
-        if (preferences.SshHost != "10.35.78.1")
-            throw new InvalidOperationException("AV1 needs the trusted dongle address 10.35.78.1 for SSH. Steam Link manages the streaming links.");
+        if (!FrameAddress.IsValid(preferences.SshHost) || (!UsesStock72 && preferences.SshHost != FrameAddress.DongleHost))
+            throw new InvalidOperationException("Check the paired address in Frame connection.");
         if (!Path.IsPathFullyQualified(preferences.SshKey) || !File.Exists(preferences.SshKey) ||
             !Path.IsPathFullyQualified(preferences.SshKnownHosts) || !File.Exists(preferences.SshKnownHosts))
             throw new InvalidOperationException("Trusted SteamOS Devkit SSH key and known-hosts files are required.");
@@ -349,7 +425,7 @@ internal sealed class Av1TrialController
 
 internal sealed record Av1TrialSnapshot(
     string State, string ActiveCodec, string Message, int OwnerPid, double OwnerCreatedEpoch,
-    int TargetMbps, int Fps, bool Live, bool Orphaned, bool Stale, bool LiveBandwidth = false)
+    int TargetMbps, int Fps, bool Live, bool Orphaned, bool Stale, bool LiveBandwidth = false, bool CanCheckFrame = false)
 {
     public bool Busy => Live && State is "starting" or "switching";
     public static Av1TrialSnapshot NotStarted { get; } =

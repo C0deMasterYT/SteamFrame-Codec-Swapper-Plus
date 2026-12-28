@@ -478,8 +478,23 @@ def main():
         os.close(fd)
 
 
+def check_stock_read_only():
+    """A failed SSH handshake can be checked without sudo or a codec session."""
+    try:
+        stock_guard()
+        Session().stock_client()
+    except (OSError, RuntimeError, ValueError):
+        return 'stock-unverified'
+    return 'stock-verified'
+
+
 if __name__ == '__main__':
-    main()
+    # The tray sends this file over stdin to python3 - for a read-only check.
+    # The administrator session always runs via python3 -c.
+    if sys.argv == ['-']:
+        print(check_stock_read_only())
+    else:
+        main()
 
 
 

@@ -4,7 +4,7 @@ using SteamFrame.Core;
 
 namespace CodecSwapper;
 
-/// <summary>The notification-area icon and its menu. All state lives in <see cref="TrayController"/>.</summary>
+/// <summary>The desktop application and shared dashboard controller. All state lives in <see cref="TrayController"/>.</summary>
 public sealed partial class TrayApp : ApplicationContext
 {
     private readonly FramePreferences _preferences = LoadPreferences();
@@ -20,7 +20,10 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _record = new("Record stream log");
     private readonly ToolStripMenuItem _resetCounters = new("Reset dropped-frame counters");
     private HealthReader? _healthReader;
-    private readonly NotifyIcon _icon = new() { Visible = true };
+    private readonly System.Windows.Forms.Timer _activationTimer = new() { Interval = 400 };
+    private readonly EventWaitHandle _activation = new(false, EventResetMode.AutoReset, Program.ActivationEvent);
+    private string _desktopNotice = "";
+    private string _streamStatus = "";
     private DashboardWatch _dashboardWatch = null!;
     private int _dashboardWatchBusy;
 
@@ -31,20 +34,11 @@ public sealed partial class TrayApp : ApplicationContext
         _ = Task.Run(() => { try { _dashboardWatch.Tick(); } finally { Volatile.Write(ref _dashboardWatchBusy, 0); } });
     }
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
-    private readonly ToolStripMenuItem _status = new() { Enabled = false, AutoSize = false, Size = new Size(MenuBitrateSlider.MenuWidth, 24), TextAlign = ContentAlignment.MiddleLeft };
-    private readonly ToolStripMenuItem _useH264 = new("H.264");
-    private readonly ToolStripMenuItem _useDefault = new("Default (HEVC)");
     private readonly ToolStripMenuItem _av1TrialMenu = new("AV1");
     private readonly ToolStripMenuItem _stopAv1Trial = new("Restore HEVC…");
-    private readonly ToolStripMenuItem _autoItem = new("Automatic bitrate");
     private readonly ToolStripMenuItem _installSlider = new("Set Steam Link slider to 500 Mbps…");
     private readonly ToolStripMenuItem _restoreSlider = new("Restore Steam Link slider…");
     private readonly ToolStripMenuItem _highCap = new("Install 1,000 Mbps driver ceiling…");
-    private readonly MenuBitrateSlider _menuSlider;
-    private readonly MenuWidthSlider _widthSlider;
-    private readonly ToolStripMenuItem _rateMenu = new("Stream and encoder settings…");
-    private readonly ToolStripLabel _bitrateLabel = new() { AutoSize = false, Size = new Size(MenuBitrateSlider.MenuWidth, 22), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
-    private readonly ToolStripLabel _widthLabel = new() { AutoSize = false, Size = new Size(MenuBitrateSlider.MenuWidth, 22), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
     private readonly ToolStripMenuItem _statsItem = new("Stream monitor");
     private readonly ToolStripMenuItem _benchmarkItem = new("Bitrate benchmark…");
     private readonly ToolStripMenuItem _startup = new("Start with Windows");
@@ -81,7 +75,7 @@ public sealed partial class TrayApp : ApplicationContext
         var driverBehind = false;
         try
         {
-            if (_driver.Inspect() == SteamVrDriverState.Outdated)
+            if (!_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale && _driver.Inspect() == SteamVrDriverState.Outdated)
             {
                 if (OpenVrSettings.IsRunning) driverBehind = true;   // SteamVR has the old DLL open; it can only be replaced once SteamVR is closed
                 else _driver.Install();
@@ -93,20 +87,21 @@ public sealed partial class TrayApp : ApplicationContext
         _setup = new SetupCheck(new ProcessRunner(), _preferences, () => _preferences.SaveAsync(AppData.SettingsPath), new CredentialVault(new FrameCredentialStore()), SetupEnvironment.ForThisPc(_paths, Path.Combine(AppContext.BaseDirectory, "CodecLab")), _patch);
         _statsService = new StatsService(new StatsSampler(ReadStreamOutputAsync, () => _probe.StartAsync(), health: (_healthReader = new HealthReader(_paths, AppData.DiagnosticsDirectory)).ReadAsync, monitorAllowed: () => !_busy && !_controller.Current.IsArmed && !_av1Trial.ReadStatus().Live && !_av1Trial.ReadStatus().Orphaned, timing: now => EncodeTiming.Read(AppData.EncodeTimingPath, now)), () => _controller.Current);
         _stats = new StatsForm(_statsService);
-        _menuSlider = new MenuBitrateSlider(_bitrateLabel, mbps => RunLatestAsync(() => ChangeTargetAsync(mbps)));
-        _widthSlider = new MenuWidthSlider(_widthLabel, width => RunLatestAsync(() => ChangeWidthAsync(width)));
-        BuildMenu();
+        CreateMainWindow();
         SystemEvents.SessionEnding += OnSessionEnding;
         _controller.Changed += Render;
         Render(_controller.Current);
-        _icon.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleStats(); };
         _dashboardWatch = new DashboardWatch(Path.Combine(AppData.Root, "dashboard-watch.log"), _paths.SteamVrRoot, _paths.SteamRoot, () => _controller.Current.State.ToString(), expression => new FrameStreamControl(_preferences).EvaluateAsync(expression));
         _controller.Changed += NoteSwitchForDashboardHeal;
         _poll.Tick += async (_, _) => { TickDashboardWatch(); try { await RefreshStreamAsync(); } catch (Exception) { /* the next poll retries */ } RefreshAv1Menu(); };
         _poll.Start();
+        _activationTimer.Tick += (_, _) => { if (_activation.WaitOne(0) && !_exiting) ShowProfiles(); };
+        _activationTimer.Start();
         StartHud();
+        _profileWindow!.Show();
+        if (autostart) _profileWindow.WindowState = FormWindowState.Minimized;
         if (driverBehind)
-            Balloon("SteamVR driver is out of date", "SteamVR is running with an older codec driver than this tray. Close SteamVR, then restart this tray (or use SteamVR driver > Install), or codec changes may fail.", ToolTipIcon.Warning);
+            Balloon("SteamVR driver is out of date", "SteamVR is running with an older codec driver than this tray. Close SteamVR, then use Drivers > SteamVR driver > Install, or codec changes may fail.", ToolTipIcon.Warning);
         _ = StartAsync(autostart);
     }
 
@@ -125,16 +120,11 @@ public sealed partial class TrayApp : ApplicationContext
         try { await _controller.StartAsync(); }
         catch (Exception error) { Balloon("SteamFrame Codec Swapper", error.Message, ToolTipIcon.Error); }
         if (!autostart && !_setup.IsConfigured()) ShowSetup();
-        else if (!autostart && !_controller.Current.IsArmed && _controller.Current.State != TrayState.Error)
-            Balloon("SteamFrame Codec Swapper", "Right-click to choose HEVC, H.264 or AV1.", ToolTipIcon.Info);
     }
 
-    private void BuildMenu()
+    private MenuStrip BuildMenu()
     {
-        var menu = new ContextMenuStrip();
-        _rateMenu.Click += (_, _) => ShowProfiles();
-        _useH264.Click += (_, _) => ShowProfiles(StreamCodec.H264);
-        _useDefault.Click += (_, _) => ShowProfiles(StreamCodec.Hevc);
+        var menu = new MenuStrip();
         _av1TrialMenu.Click += async (_, _) =>
         {
             if (_av1Trial.UsesStock72) ShowProfiles(StreamCodec.Av1);
@@ -147,7 +137,6 @@ public sealed partial class TrayApp : ApplicationContext
                 "Restore HEVC", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                 await RunAsync(EndAv1TrialAsync);
         };
-        _autoItem.Click += (_, _) => ShowProfiles(ActiveCodec, CurrentProfile with { Automatic = !CurrentProfile.Automatic });
         _installSlider.Click += async (_, _) => await RunAsync(() => ChangeLinkSliderAsync(false));
         _restoreSlider.Click += async (_, _) => await RunAsync(() => ChangeLinkSliderAsync(true));
         _highCap.Click += async (_, _) => await RunAsync(InstallAutoCeilingAsync);
@@ -165,13 +154,13 @@ public sealed partial class TrayApp : ApplicationContext
         _password.DropDownItems.AddRange([_setPassword, _forgetPassword]);
         _installPatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: true));
         _removePatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: false));
-        _admin.Click += (_, _) => { if (Elevation.RestartElevated()) ExitApp(); };
+        _admin.Click += async (_, _) => { if (!_busy && !_exiting && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale && Elevation.RestartElevated()) await ExitAsync(); };
         _driverDetails.Click += async (_, _) => await RunAsync(ShowDriverDetailsAsync);
         _patchMenu.DropDownItems.AddRange([_patchState, _driverDetails, new ToolStripSeparator(), _installPatch, _highCap, _removePatch,
-            new ToolStripSeparator(), _installSlider, _restoreSlider, new ToolStripSeparator(), _admin]);
+            new ToolStripSeparator(), _installSlider, _restoreSlider]);
         _patchMenu.DropDownOpening += async (_, _) =>
         {
-            _installSlider.Enabled = _restoreSlider.Enabled = !_busy && !OpenVrSettings.IsRunning;
+            _installSlider.Enabled = _restoreSlider.Enabled = !_busy && !OpenVrSettings.IsRunning && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale;
             _installSlider.ToolTipText = _restoreSlider.ToolTipText = OpenVrSettings.IsRunning
                 ? "Close SteamVR to change the built-in controls." : "The driver ceiling is managed separately.";
             await RefreshPatchMenuAsync();
@@ -186,19 +175,53 @@ public sealed partial class TrayApp : ApplicationContext
         folder.Click += (_, _) => { try { Directory.CreateDirectory(_codec.SessionDirectory); Process.Start(new ProcessStartInfo(_codec.SessionDirectory) { UseShellExecute = true }); } catch (Exception) { } };
         var exit = new ToolStripMenuItem("Exit");
         exit.Click += async (_, _) => await ExitAsync();
-        menu.Items.AddRange([_status, new ToolStripSeparator(), _useDefault, _useH264, _av1TrialMenu, _stopAv1Trial, _rateMenu, _autoItem, _bitrateLabel, _menuSlider, _widthLabel, _widthSlider, new ToolStripSeparator(), _statsItem, _benchmarkItem, _record, _resetCounters, hudMenu, openLogs,
-            new ToolStripSeparator(), _startup, setup, _password, _patchMenu, _driverMenu, folder, new ToolStripSeparator(), exit]);
-        menu.Opening += (_, _) =>
+        var av1Files = new ToolStripMenuItem("Open AV1 session files");
+        av1Files.Click += (_, _) => { try { var path = Path.Combine(AppData.Root, "AV1TrialSession"); Directory.CreateDirectory(path); Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch (Exception e) { Balloon("Session files", e.Message, ToolTipIcon.Warning); } };
+        var app = new ToolStripMenuItem("App");
+        app.DropDownItems.AddRange([_startup, _admin, new ToolStripSeparator(), exit]);
+        app.DropDownOpening += (_, _) =>
         {
             _startup.Checked = StartupRegistration.IsEnabled;
+            _admin.Visible = !Elevation.IsElevated;
+            _admin.Enabled = !_busy && !_exiting && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale;
+        };
+        var frame = new ToolStripMenuItem("Frame");
+        frame.DropDownItems.AddRange([setup, _password, _stopAv1Trial, _av1TrialMenu]);
+        frame.DropDownOpening += (_, _) =>
+        {
+            RefreshAv1Menu();
+            setup.Enabled = !_busy && !_exiting && !_av1Status.Live && !_av1Status.Stale;
+            _password.Enabled = !_busy && !_exiting && !_av1Status.Live && !_av1Status.Stale && !_av1Status.Orphaned;
+            _forgetPassword.Enabled = _controller.HasPassword;
+        };
+        var monitor = new ToolStripMenuItem("Monitoring");
+        monitor.DropDownItems.AddRange([_statsItem, _benchmarkItem, _record, _resetCounters]);
+        monitor.DropDownOpening += (_, _) =>
+        {
+            RefreshAv1Menu();
             _statsItem.Checked = _stats.Visible;
             _record.Checked = _statsService.Recording;
-            _admin.Visible = !Elevation.IsElevated;
-            _forgetPassword.Enabled = _controller.HasPassword;
-            _ = ShowCurrentWidthAsync();
-            RefreshAv1Menu();
         };
-        _icon.ContextMenuStrip = menu;
+        var drivers = new ToolStripMenuItem("Drivers");
+        drivers.DropDownItems.AddRange([_patchMenu, _driverMenu]);
+        drivers.DropDownOpening += (_, _) => RefreshAv1Menu();
+        var logs = new ToolStripMenuItem("Logs");
+        logs.DropDownItems.AddRange([openLogs, folder, av1Files]);
+        menu.Items.AddRange([app, frame, drivers, monitor, hudMenu, logs]);
+        return menu;
+    }
+
+    private void CreateMainWindow()
+    {
+        _profileWindow = new ProfileWindow(ProfileView, ProfileAction, BuildMenu(), () => _exiting ? "Restoring codec settings before closing…" : string.Join("  |  ", new[] { _streamStatus, _desktopNotice }.Where(x => x.Length > 0)));
+        _profileWindow.FormClosing += async (_, e) =>
+        {
+            if (e.CloseReason == CloseReason.WindowsShutDown) { try { _controller.RequestCloseNoWait(); } catch (Exception) { } _av1Trial.RequestCloseNoWait(); return; }
+            if (_exiting) { e.Cancel = true; return; }
+            e.Cancel = true;
+            if (_busy) { Balloon("Please wait", "Finish the current operation before exiting.", ToolTipIcon.Warning); return; }
+            await ExitAsync();
+        };
     }
 
     /// <summary>Registers the hook as a SteamVR driver: loaded at every SteamVR start, streaming HEVC until H.264 is chosen.</summary>
@@ -210,13 +233,13 @@ public sealed partial class TrayApp : ApplicationContext
         void Refresh()
         {
             var current = _driver.Inspect();
-            state.Text = current switch { SteamVrDriverState.Installed => "Installed: loads with SteamVR", SteamVrDriverState.Outdated => "Installed, but not this tray's version", _ => "Not installed" };
-            install.Enabled = _driver.PackageAvailable && current != SteamVrDriverState.Installed;
-            remove.Enabled = current != SteamVrDriverState.NotInstalled;
+            state.Text = current switch { SteamVrDriverState.Installed => "Installed: loads with SteamVR", SteamVrDriverState.Outdated => "Installed, but not this app's version", _ => "Not installed" };
+            install.Enabled = !_busy && !OpenVrSettings.IsRunning && _driver.PackageAvailable && current != SteamVrDriverState.Installed;
+            remove.Enabled = !_busy && !OpenVrSettings.IsRunning && current != SteamVrDriverState.NotInstalled;
         }
         async Task Do(Action action)
         {
-            try { await Task.Run(action); }
+            try { EnsureNoAv1Trial(); if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR before changing the driver."); await Task.Run(action); }
             catch (Exception error) when (error is not OperationCanceledException) { Balloon("SteamVR driver", error.Message, ToolTipIcon.Warning); }
             Refresh();
         }
@@ -278,16 +301,6 @@ public sealed partial class TrayApp : ApplicationContext
         { if (confirmed) throw; Balloon("Stream width not changed", error.Message, ToolTipIcon.Warning); }
     }
 
-    private async Task ShowCurrentWidthAsync()
-    {
-        try
-        {
-            var width = await StreamWidth.ReadAsync(_paths);
-            if (width is int current) { _hudWidth = current; _widthSlider.SetValue(current); }
-        }
-        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException) { TrayLog(error.Message); }
-    }
-
     /// <summary>SteamVR accepts bitrates up to 350 Mbps, but its unpatched driver streams at most 232: the setting changes and the user is told it will not show yet.</summary>
     private async Task WarnAboveStockCeilingAsync(int mbps)
     {
@@ -296,14 +309,14 @@ public sealed partial class TrayApp : ApplicationContext
         try { state = await _patch.InspectAsync(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return; }
         if (state.IsPatched || !state.IsSupported) return;
-        Balloon("Bitrate above " + TrayController.StockCeilingMbps + " Mbps", $"{mbps} Mbps is set, but SteamVR's unpatched driver streams at most {TrayController.StockCeilingMbps} Mbps. Close SteamVR, then use the tray menu: Bitrate limit patch > Install.", ToolTipIcon.Warning);
+        Balloon("Bitrate above " + TrayController.StockCeilingMbps + " Mbps", $"{mbps} Mbps is set, but SteamVR's unpatched driver streams at most {TrayController.StockCeilingMbps} Mbps. Close SteamVR, then use the Drivers > Steam Link driver limits > Install.", ToolTipIcon.Warning);
     }
 
     /// <summary>Rate control, preset and VBV reach the encoder only through the SteamVR driver; without it a change does nothing, so say so (on the HUD too). True when it did.</summary>
     private bool WarnWithoutDriver()
     {
         if (_driver.Inspect() == SteamVrDriverState.Installed) return false;
-        Balloon("Encoder settings", "Encoder settings only work through the SteamVR driver, which is not installed (or not this version), so they have no effect yet. Close SteamVR, then use the tray menu: SteamVR driver > Install.", ToolTipIcon.Warning);
+        Balloon("Encoder settings", "Encoder settings only work through the SteamVR driver, which is not installed (or not this version), so they have no effect yet. Close SteamVR, then use the Drivers > SteamVR driver > Install.", ToolTipIcon.Warning);
         return true;
     }
 
@@ -321,30 +334,16 @@ public sealed partial class TrayApp : ApplicationContext
         _av1Status = status;
         var blocked = status.Stale || status.Orphaned || status.Busy;
         var conflict = blocked || status.Live;
-        _useH264.Checked = !conflict && _controller.Current.IsArmed;
-        _useDefault.Checked = !conflict && !_controller.Current.IsArmed;
-        _av1TrialMenu.Checked = status.Live && status.State == "ready";
         _stopAv1Trial.Visible = status.Live;
         _stopAv1Trial.Enabled = status.Live && (!status.Busy || status.Stale) && !_busy;
-        _rateMenu.Enabled = !_busy;
-        _useH264.Enabled = _useDefault.Enabled = _autoItem.Enabled = !blocked && !_busy;
-        _av1TrialMenu.Enabled = _av1Trial.IsPackaged(out var why) && !blocked && !_busy &&
-            (_av1Trial.UsesStock72 || !status.Live);
-        if (!_av1Trial.UsesStock72 && _av1TrialMenu.Enabled) _av1TrialMenu.Text = "Legacy AV1 trial…";
-        _av1TrialMenu.ToolTipText = why;
-        _widthLabel.Enabled = _widthSlider.Enabled = !conflict;
-        _patchMenu.Enabled = _driverMenu.Enabled = !conflict;
-        _autoItem.Checked = CurrentProfile.Automatic;
-        _menuSlider.SetValue(CurrentProfile.ManualMbps);
-        _menuSlider.Enabled = !blocked && !_autoItem.Checked && !_busy;
-        if (_autoItem.Checked) _bitrateLabel.Text = "Steam Link chooses the target";
-        _benchmarkItem.Enabled = !conflict && !_autoItem.Checked;
-        if (conflict)
-        {
-            _status.Text = status.Live ? $"AV1 • {status.State} • {status.TargetMbps} Mbps max" : "AV1 recovery needs inspection";
-            _status.ToolTipText = status.Message;
-            _icon.Text = Truncate(_status.Text, 127);
-        }
+        _av1TrialMenu.Visible = !_av1Trial.UsesStock72 && _av1Trial.IsPackaged(out _);
+        _av1TrialMenu.Enabled = !conflict && !_busy;
+        _av1TrialMenu.Text = "Legacy AV1 trial…";
+        // Keep diagnostics and Frame connection reachable during recovery. Mutation is gated separately.
+        _driverMenu.Enabled = !conflict && !_busy;
+        _patchMenu.Enabled = true;
+        _benchmarkItem.Enabled = !conflict && !_busy && !CurrentProfile.Automatic;
+        _streamStatus = conflict ? (status.Live ? $"AV1 • {status.State} • {status.TargetMbps} Mbps max" : "AV1 recovery needs inspection") : _controller.Current.Message;
     }
 
     // Explicit legacy packages keep their fixed, separately confirmed trial.
@@ -417,11 +416,11 @@ public sealed partial class TrayApp : ApplicationContext
         if (OpenVrSettings.IsRunning)
         {
             // Nothing can be installed while SteamVR has the driver open, and a dialog on the desktop is invisible in the headset: say it on both.
-            Balloon("H.264 needs the SteamVR driver", "Close SteamVR, then choose H.264 again (or tray menu: SteamVR driver > Install).", ToolTipIcon.Warning);
+            Balloon("H.264 needs the SteamVR driver", "Close SteamVR, then choose H.264 again (or Drivers > SteamVR driver > Install).", ToolTipIcon.Warning);
             return Task.FromResult(false);
         }
-        var answer = MessageBox.Show("H.264 needs the CodecSwapper SteamVR driver, which is " + (_driver.IsRegistered() ? "not this tray's version." : "not installed.") +
-            " It is a small driver SteamVR loads at start to carry the H.264 encoder; it can be removed from the tray menu at any time.\n\nInstall it now?",
+        var answer = MessageBox.Show("H.264 needs the CodecSwapper SteamVR driver, which is " + (_driver.IsRegistered() ? "not this app's version." : "not installed.") +
+            " It is a small driver SteamVR loads at start to carry the H.264 encoder; it can be removed from Drivers at any time.\n\nInstall it now?",
             "SteamVR driver", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, 0);
         if (answer != DialogResult.Yes) return Task.FromResult(false);
         try { _driver.Install(); return Task.FromResult(true); }
@@ -434,10 +433,10 @@ public sealed partial class TrayApp : ApplicationContext
         if (status.VrServerRunning)
         {
             // The patch edits a file SteamVR has open, and a dialog on the desktop is invisible in the headset: say it on both.
-            Balloon("Bitrate limit patch needed", $"Above {TrayController.PatchFreeMaxMbps} Mbps needs the bitrate patch. Close SteamVR, then use the tray menu: Bitrate limit patch > Install.", ToolTipIcon.Warning);
+            Balloon("Bitrate limit patch needed", $"Above {TrayController.PatchFreeMaxMbps} Mbps needs the bitrate patch. Close SteamVR, then use the Drivers > Steam Link driver limits > Install.", ToolTipIcon.Warning);
             return Task.FromResult(false);
         }
-        var answer = MessageBox.Show($"Bitrates above {TrayController.PatchFreeMaxMbps} Mbps need a small patch to SteamVR's Steam Link driver (driver_vrlink.dll). A verified backup of the original is kept and the patch can be removed from this menu.\n\n" +
+        var answer = MessageBox.Show($"Bitrates above {TrayController.PatchFreeMaxMbps} Mbps need a small patch to SteamVR's Steam Link driver (driver_vrlink.dll). A verified backup of the original is kept and the patch can be removed from Drivers.\n\n" +
             (status.CapsOnly ? "This SteamVR version is only partly recognised: only the bitrate limits will be raised. H.264 is the safer choice; stock HEVC may not hold high bitrates.\n\n" : "") +
             "Install the patch now?",
             "Bitrate limit patch", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, 0);
@@ -598,11 +597,12 @@ public sealed partial class TrayApp : ApplicationContext
         {
             var state = await _patch.InspectAsync();
             _driverLimit = state.InstalledCapMbps;
-            _highCap.Enabled = state.CanApply || (state.CanRestore && state.InstalledCapMbps == 500);
+            bool editable = !_busy && !_exiting && !state.VrServerRunning && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale;
+            _highCap.Enabled = editable && (state.CanApply || (state.CanRestore && state.InstalledCapMbps == 500));
             _patchState.Text = state.LimitStatus;
             _driverDetails.ToolTipText = state.VerificationError.Length > 0 ? state.VerificationError : state.Message;
-            _installPatch.Enabled = state.CanApply;
-            _removePatch.Enabled = state.CanRestore;
+            _installPatch.Enabled = editable && state.CanApply;
+            _removePatch.Enabled = editable && state.CanRestore;
             _installPatch.ToolTipText = _removePatch.ToolTipText = state.VrServerRunning ? "Close SteamVR first." : "";
         }
         catch (Exception error) { _patchState.Text = "Could not check: " + error.Message; _installPatch.Enabled = _removePatch.Enabled = _highCap.Enabled = false; }
@@ -612,6 +612,7 @@ public sealed partial class TrayApp : ApplicationContext
     {
         try
         {
+            EnsureNoAv1Trial();
             var state = await _patch.InspectAsync();
             if (state.VrServerRunning) throw new InvalidOperationException("Close SteamVR first.");
             var done = install ? await _patch.ApplyAsync() : await _patch.RestoreAsync();
@@ -671,7 +672,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     private async Task RunAsync(Func<Task> action)
     {
-        if (_busy) { Balloon("SteamFrame Codec Swapper", "Another action is still running.", ToolTipIcon.Warning); return; }
+        if (_busy || _exiting) { Balloon("SteamFrame Codec Swapper", "Another action is still running.", ToolTipIcon.Warning); return; }
         await ExecuteAsync(action);
     }
 
@@ -680,6 +681,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     private async Task RunLatestAsync(Func<Task> action)
     {
+        if (_exiting) return;
         if (_busy) { _latest = action; return; }
         await ExecuteAsync(action);
     }
@@ -707,8 +709,8 @@ public sealed partial class TrayApp : ApplicationContext
 
     private async Task ExitAsync()
     {
-        // A second press while the first is still waiting does not wait again: it leaves now.
-        if (_exiting) { ExitApp(); return; }
+        // Prevent a second close from bypassing the supervised restoration.
+        if (_exiting || _busy) return;
         _exiting = true;
         _benchmarkCancel?.Cancel();
         if (_benchmarkTask is { IsCompleted: false } running) await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(8)));   // the run puts the user's bitrate target back first
@@ -756,10 +758,12 @@ public sealed partial class TrayApp : ApplicationContext
     private void ExitApp()
     {
         _poll.Stop();
+        _poll.Dispose();
+        _activationTimer.Stop();
+        _activationTimer.Dispose();
+        _activation.Dispose();
         _profileWindow?.Dispose();
         StopHud();
-        _icon.Visible = false;
-        _icon.Dispose();
         _stats.Dispose();
         _benchmarkForm?.Dispose();
         _statsService.Dispose();
@@ -773,30 +777,17 @@ public sealed partial class TrayApp : ApplicationContext
     {
         // The HEVC hook holds the encoder to the user's target, so it is told whenever the target changes.
         if (!_av1Status.Live && snapshot.TargetMbps != _hevcTargetWritten) { _hevcTargetWritten = snapshot.TargetMbps; WriteHevcOptions(); }
-        _icon.Icon = TrayIcons.For(snapshot.State);
-        _icon.Text = Truncate("SteamFrame: " + snapshot.Message, 127);
-        _status.Text = snapshot.Message;
-        _status.ToolTipText = snapshot.Message;
-        _useH264.Checked = snapshot.IsArmed;
-        _useDefault.Checked = !snapshot.IsArmed;
-        var av1 = _av1Trial.ReadStatus();
-        var av1Conflict = av1.Live || av1.Orphaned || av1.Stale;
-        _useH264.Enabled = _useDefault.Enabled = snapshot.State is not (TrayState.Arming or TrayState.Disarming) && !av1Conflict;
-        _rateMenu.Enabled = _bitrateLabel.Enabled = _widthLabel.Enabled = !av1Conflict;
-        _menuSlider.SetValue(snapshot.TargetMbps);
+        if (!_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale) _streamStatus = snapshot.Message;
     }
 
     private void Balloon(string title, string text, ToolTipIcon icon)
     {
         if (icon is ToolTipIcon.Error or ToolTipIcon.Warning) _profileNotice = text;
-        _icon.BalloonTipTitle = title;
-        _icon.BalloonTipText = Truncate(text, 250);
-        _icon.BalloonTipIcon = icon;
-        _icon.ShowBalloonTip(6000);
+        _desktopNotice = title + " — " + text;
+        TrayLog(_desktopNotice);
         ShowOnHud(title, text, icon);
     }
 
-    private static string Truncate(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
 }
 
 
