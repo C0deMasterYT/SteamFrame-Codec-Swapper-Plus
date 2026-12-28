@@ -35,15 +35,45 @@ bool valid_budget(uint32_t average,uint32_t peak){
  return average>=1000000&&average<=average_limit&&peak>=average&&peak<=peak_limit;
 }
 GUID codec_guid(){return requested_codec==2?NV_ENC_CODEC_H264_GUID:NV_ENC_CODEC_AV1_GUID;}
-Av1BridgeStats stats{sizeof(Av1BridgeStats),1};
+Av1BridgeStats stats{sizeof(Av1BridgeStats),AV1_BRIDGE_STATS_VERSION};
 struct State {
  uint32_t width=0,height=0;
  std::unordered_map<void*,std::vector<int8_t>> maps;
  // The host reconfigures before every frame; the codec preset is fixed per session.
  bool baseline_ready=false;
  NV_ENC_CONFIG baseline{};
+ NV_ENC_INITIALIZE_PARAMS active_init{};
+ NV_ENC_CONFIG active_config{};
 };
 std::unordered_map<void*,State> sessions;
+
+// First failure is immutable for this trial. Capture the immediate driver
+// error string before another API call overwrites it. Never record pointers.
+void failure_locked(void* encoder,const char* operation,NVENCSTATUS status,const char* local_reason=nullptr,
+                    const Av1LegacyPicture* pic=nullptr,uint32_t translated_entries=0,
+                    const NV_ENC_RECONFIGURE_PARAMS* reinit=nullptr){
+ ++stats.errors;stats.last_status=status;
+ if(stats.failure_api[0])return;
+ stats.failure_status=status;strncpy_s(stats.failure_api,operation,_TRUNCATE);
+ const char* detail=local_reason;
+ if(!detail&&api.nvEncGetLastErrorString)detail=api.nvEncGetLastErrorString(encoder);
+ if(detail)strncpy_s(stats.failure_detail,detail,_TRUNCATE);
+ if(pic){stats.failure_width=pic->width;stats.failure_height=pic->height;stats.failure_pitch=pic->pitch;
+  stats.failure_flags=pic->flags;stats.failure_frame_index=pic->frame_index;stats.failure_buffer_format=pic->buffer_format;
+  stats.failure_source_map_entries=pic->hevc_map_entries;stats.failure_translated_map_entries=translated_entries;}
+ if(reinit){const auto& rate=reinit->reInitEncodeParams;stats.failure_width=rate.encodeWidth;stats.failure_height=rate.encodeHeight;
+  stats.failure_rate_num=rate.frameRateNum;stats.failure_rate_den=rate.frameRateDen;
+  stats.failure_reset=reinit->resetEncoder;stats.failure_force_idr=reinit->forceIDR;}
+}
+void remember_config(State& state,const NV_ENC_INITIALIZE_PARAMS& init,const NV_ENC_CONFIG& config){
+ state.active_init=init;state.active_init.encodeConfig=nullptr;state.active_config=config;
+}
+bool unchanged_config(const State& state,NV_ENC_INITIALIZE_PARAMS init,const NV_ENC_CONFIG& config){
+ // Compare the normalized effective parameters, not the legacy host's
+ // variable measured frame rate or the address of a temporary config.
+ init.encodeConfig=nullptr;
+ return memcmp(&state.active_init,&init,sizeof(init))==0&&memcmp(&state.active_config,&config,sizeof(config))==0;
+}
 
 template<class T> bool upgrade(const T* source,T& copy,uint32_t old,uint32_t modern){
  if(!source||source->version!=old)return false;
@@ -149,6 +179,7 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
  if(!configure(encoder,*source,copy,config)){
   std::lock_guard<std::mutex> lock(mutex);stats.initialize_status=NV_ENC_ERR_INVALID_PARAM;
   strcpy_s(stats.initialize_error,"Source layout/rate/dimensions or paired-codec preset rejected");
+  failure_locked(encoder,"bridge_initialize",NV_ENC_ERR_INVALID_PARAM,stats.initialize_error);
   return NV_ENC_ERR_INVALID_PARAM;
  }
  const auto status=api.nvEncInitializeEncoder(encoder,&copy);
@@ -157,33 +188,47 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
   if(status!=NV_ENC_SUCCESS&&api.nvEncGetLastErrorString){const auto* error=api.nvEncGetLastErrorString(encoder);
    if(error)strncpy_s(stats.initialize_error,error,_TRUNCATE);}
   if(status==NV_ENC_SUCCESS){auto found=sessions.find(encoder);if(found==sessions.end())return NV_ENC_ERR_INVALID_ENCODERDEVICE;
-   found->second.width=copy.encodeWidth;found->second.height=copy.encodeHeight;
+   found->second.width=copy.encodeWidth;found->second.height=copy.encodeHeight;remember_config(found->second,copy,config);
    ++stats.initializes;stats.width=copy.encodeWidth;stats.height=copy.encodeHeight;
-   stats.average_bps=config.rcParams.averageBitRate;stats.peak_bps=config.rcParams.maxBitRate;}else ++stats.errors;}
+   stats.average_bps=config.rcParams.averageBitRate;stats.peak_bps=config.rcParams.maxBitRate;}else failure_locked(encoder,"nvEncInitializeEncoder",status,stats.initialize_error);}
  return status;
 }
 NVENCSTATUS NVENCAPI reconfigure(void* encoder,NV_ENC_RECONFIGURE_PARAMS* source){
  NV_ENC_RECONFIGURE_PARAMS copy{};NV_ENC_CONFIG config{};
- auto reject=[](NVENCSTATUS status){std::lock_guard<std::mutex> lock(mutex);
-  ++stats.errors;stats.last_status=status;return status;};
- if(!upgrade(source,copy,old_reconfigure,NV_ENC_RECONFIGURE_PARAMS_VER))return reject(NV_ENC_ERR_INVALID_VERSION);
- // The host puts its measured throughput in rate updates. It can fall below
- // display cadence or briefly exceed it while draining buffered frames. Keep
- // the session's selected nominal rate rather than rejecting those estimates.
+ {std::lock_guard<std::mutex> lock(mutex);++stats.reconfigures;}
+ auto reject=[&](NVENCSTATUS status,const char* detail){std::lock_guard<std::mutex> lock(mutex);
+  ++stats.reconfigure_errors;failure_locked(encoder,"bridge_reconfigure",status,detail,nullptr,0,source&&source->version==old_reconfigure?source:nullptr);return status;};
+ if(!upgrade(source,copy,old_reconfigure,NV_ENC_RECONFIGURE_PARAMS_VER))
+  return reject(NV_ENC_ERR_INVALID_VERSION,"Unsupported legacy reconfigure structure");
+ // Preserve the nominal stream rate instead of treating measured
+ // throughput samples as requested codec frame-rate changes.
  auto requested=source->reInitEncodeParams;
  bool valid=false;
  {std::lock_guard<std::mutex> lock(mutex);auto found=sessions.find(encoder);
   valid=found!=sessions.end()&&found->second.width&&requested.frameRateDen&&
      uint64_t(requested.frameRateNum)>=uint64_t(requested.frameRateDen)&&
      uint64_t(requested.frameRateNum)<=uint64_t(requested.frameRateDen)*1000;}
- if(!valid)return reject(NV_ENC_ERR_INVALID_PARAM);
+ if(!valid)return reject(NV_ENC_ERR_INVALID_PARAM,"Uninitialized session or invalid measured cadence");
  requested.frameRateNum=requested_fps;requested.frameRateDen=1;
- if(!configure(encoder,requested,copy.reInitEncodeParams,config))return reject(NV_ENC_ERR_INVALID_PARAM);
+ if(!configure(encoder,requested,copy.reInitEncodeParams,config))
+  return reject(NV_ENC_ERR_INVALID_PARAM,"Normalized encoder configuration rejected by bridge");
+ std::lock_guard<std::mutex> lock(mutex);
+ auto found=sessions.find(encoder);
+ if(found==sessions.end()){++stats.reconfigure_errors;failure_locked(encoder,"bridge_reconfigure",NV_ENC_ERR_INVALID_ENCODERDEVICE,"Encoder session disappeared",nullptr,0,source);return NV_ENC_ERR_INVALID_ENCODERDEVICE;}
+ // SteamVR sends a throughput update before almost every frame. AV1 need
+ // not reinitialize an identical effective config. Preserve all real rate,
+ // layout, forced-keyframe and encoder-reset changes.
+ if(requested_codec==1&&!copy.resetEncoder&&!copy.forceIDR&&unchanged_config(found->second,copy.reInitEncodeParams,config)){
+  ++stats.reconfigure_skips;stats.last_status=NV_ENC_SUCCESS;return NV_ENC_SUCCESS;
+ }
+ ++stats.reconfigure_driver_calls;
  const auto status=api.nvEncReconfigureEncoder(encoder,&copy);
- {std::lock_guard<std::mutex> lock(mutex);++stats.reconfigures;stats.last_status=status;
-  if(status!=NV_ENC_SUCCESS)++stats.errors;
-  else {stats.width=copy.reInitEncodeParams.encodeWidth;stats.height=copy.reInitEncodeParams.encodeHeight;
-   stats.average_bps=config.rcParams.averageBitRate;stats.peak_bps=config.rcParams.maxBitRate;}}
+ stats.last_status=status;
+ if(status!=NV_ENC_SUCCESS){++stats.reconfigure_errors;failure_locked(encoder,"nvEncReconfigureEncoder",status,nullptr,nullptr,0,source);}
+ else {stats.width=copy.reInitEncodeParams.encodeWidth;stats.height=copy.reInitEncodeParams.encodeHeight;
+  found->second.width=stats.width;found->second.height=stats.height;
+  remember_config(found->second,copy.reInitEncodeParams,config);
+  stats.average_bps=config.rcParams.averageBitRate;stats.peak_bps=config.rcParams.maxBitRate;}
  return status;
 }
 NVENCSTATUS NVENCAPI create_output(void* encoder,NV_ENC_CREATE_BITSTREAM_BUFFER* source){
@@ -221,17 +266,19 @@ NVENCSTATUS NVENCAPI sequence(void* encoder,NV_ENC_SEQUENCE_PARAM_PAYLOAD* sourc
 }
 NVENCSTATUS NVENCAPI encode(void* encoder,NV_ENC_PIC_PARAMS* source){
  Av1LegacyPicture view{sizeof(Av1LegacyPicture),1};
- if(Av1ReadLegacyPicture(source,3344,&view))return NV_ENC_ERR_INVALID_VERSION;
+ if(Av1ReadLegacyPicture(source,3344,&view)){std::lock_guard<std::mutex> lock(mutex);++stats.encodes;++stats.encode_errors;
+  failure_locked(encoder,"bridge_encode",NV_ENC_ERR_INVALID_VERSION,"Unsupported legacy picture structure");return NV_ENC_ERR_INVALID_VERSION;}
  NV_ENC_PIC_PARAMS copy{};copy.version=NV_ENC_PIC_PARAMS_VER;
  copy.inputWidth=view.width;copy.inputHeight=view.height;copy.inputPitch=view.pitch;
  copy.encodePicFlags=view.flags;copy.frameIdx=view.frame_index;copy.inputTimeStamp=view.timestamp;copy.inputDuration=view.duration;
  copy.inputBuffer=view.input;copy.outputBitstream=view.output;copy.completionEvent=view.completion_event;
  copy.bufferFmt=static_cast<NV_ENC_BUFFER_FORMAT>(view.buffer_format);copy.pictureStruct=static_cast<NV_ENC_PIC_STRUCT>(view.picture_structure);
  std::lock_guard<std::mutex> lock(mutex);
- auto found=sessions.find(encoder);if(found==sessions.end())return NV_ENC_ERR_INVALID_ENCODERDEVICE;
+ ++stats.encodes;
+ auto found=sessions.find(encoder);if(found==sessions.end()){++stats.encode_errors;failure_locked(encoder,"bridge_encode",NV_ENC_ERR_INVALID_ENCODERDEVICE,"Encoder session not found",&view);return NV_ENC_ERR_INVALID_ENCODERDEVICE;}
  if(view.hevc_delta_map&&!(view.flags&NV_ENC_PIC_FLAG_EOS)){
   const unsigned width=(view.width+31)/32,height=(view.height+31)/32;
-  if(!width||!height||view.hevc_map_entries!=width*height)return NV_ENC_ERR_INVALID_PARAM;
+  if(!width||!height||view.hevc_map_entries!=width*height){++stats.encode_errors;failure_locked(encoder,"bridge_qp_map",NV_ENC_ERR_INVALID_PARAM,"Unexpected HEVC QP map geometry",&view);return NV_ENC_ERR_INVALID_PARAM;}
   const unsigned block=requested_codec==2?16:64;
   const unsigned columns=(view.width+block-1)/block,rows=(view.height+block-1)/block;
   auto& map=found->second.maps[view.output];map.resize(columns*rows);
@@ -252,12 +299,12 @@ NVENCSTATUS NVENCAPI encode(void* encoder,NV_ENC_PIC_PARAMS* source){
   }else map[(rows-1)*columns]=-128;
   copy.qpDeltaMap=map.data();copy.qpDeltaMapSize=static_cast<uint32_t>(map.size());
  }
- const auto status=api.nvEncEncodePicture(encoder,&copy);++stats.encodes;stats.last_status=status;
- if(status!=NV_ENC_SUCCESS&&status!=NV_ENC_ERR_NEED_MORE_INPUT)++stats.errors;
+ const auto status=api.nvEncEncodePicture(encoder,&copy);stats.last_status=status;
+ if(status!=NV_ENC_SUCCESS&&status!=NV_ENC_ERR_NEED_MORE_INPUT){++stats.encode_errors;failure_locked(encoder,"nvEncEncodePicture",status,nullptr,&view,copy.qpDeltaMapSize);}
  return status;
 }
 NVENCSTATUS NVENCAPI lock_output(void* encoder,NV_ENC_LOCK_BITSTREAM* source){
- if(!source||source->version!=old_common)return NV_ENC_ERR_INVALID_VERSION;
+ if(!source||source->version!=old_common){std::lock_guard<std::mutex> lock(mutex);++stats.lock_errors;failure_locked(encoder,"bridge_lock",NV_ENC_ERR_INVALID_VERSION,"Unsupported legacy bitstream lock structure");return NV_ENC_ERR_INVALID_VERSION;}
  // Only the audited common request/result prefix is accessed in the legacy
  // object; never copy/write the 1552-byte modern struct into its 1544 bytes.
  NV_ENC_LOCK_BITSTREAM copy{};copy.version=NV_ENC_LOCK_BITSTREAM_VER;
@@ -272,7 +319,7 @@ NVENCSTATUS NVENCAPI lock_output(void* encoder,NV_ENC_LOCK_BITSTREAM* source){
   source->pictureStruct=copy.pictureStruct;source->frameAvgQP=copy.frameAvgQP;source->frameSatd=copy.frameSatd;
  }
  {std::lock_guard<std::mutex> lock(mutex);stats.last_status=status;
-  if(status==NV_ENC_SUCCESS){++stats.locks;stats.bytes+=copy.bitstreamSizeInBytes;}else ++stats.errors;}
+  if(status==NV_ENC_SUCCESS){++stats.locks;stats.bytes+=copy.bitstreamSizeInBytes;}else if(status!=NV_ENC_ERR_LOCK_BUSY||!copy.doNotWait){++stats.lock_errors;failure_locked(encoder,"nvEncLockBitstream",status);}}
  return status;
 }
 NVENCSTATUS NVENCAPI destroy(void* encoder){
@@ -332,6 +379,6 @@ extern "C" int AV1_CALL Av1GetLegacyIdentity(Av1TrialIdentity* output){
 }
 
 extern "C" int AV1_CALL Av1GetLegacyBridgeStats(Av1BridgeStats* output){
- if(!output||output->size!=sizeof(Av1BridgeStats)||output->version!=1)return -1;
+ if(!output||output->size!=sizeof(Av1BridgeStats)||output->version!=AV1_BRIDGE_STATS_VERSION)return -1;
  std::lock_guard<std::mutex> lock(mutex);*output=stats;return 0;
 }

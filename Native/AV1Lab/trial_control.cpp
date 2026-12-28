@@ -87,7 +87,7 @@ int wmain(int argc,wchar_t** argv){
    if(result||!ReadProcessMemory(process.value,argument.address,&identity,sizeof(identity),&read)||read!=sizeof(identity))throw std::runtime_error("Codec identity unavailable");
    std::cout<<"{\"codec\":\""<<(identity.codec==1?"AV1":identity.codec==2?"H.264":"Unknown")<<"\",\"fps\":"<<identity.fps<<",\"average_bps\":"<<identity.average_bps<<",\"peak_bps\":"<<identity.peak_bps<<"}\n";
   }else if(action==L"stats"){
-   Av1BridgeStats stats{sizeof(stats),1};Remote argument(process.value,sizeof(stats));write(process.value,argument,&stats,sizeof(stats));
+   Av1BridgeStats stats{sizeof(stats),AV1_BRIDGE_STATS_VERSION};Remote argument(process.value,sizeof(stats));write(process.value,argument,&stats,sizeof(stats));
    result=call(process.value,address,&argument);SIZE_T read=0;
    if(result||!ReadProcessMemory(process.value,argument.address,&stats,sizeof(stats),&read)||read!=sizeof(stats))throw std::runtime_error("Trial stats unavailable");
    std::cout<<"{\"pid\":"<<pid<<",\"tables\":"<<stats.tables<<",\"opens\":"<<stats.opens<<",\"initializes\":"<<stats.initializes
@@ -96,7 +96,15 @@ int wmain(int argc,wchar_t** argv){
     <<",\"average_bps\":"<<stats.average_bps<<",\"peak_bps\":"<<stats.peak_bps<<",\"last_status\":"<<stats.last_status
     <<",\"initialize_attempts\":"<<stats.initialize_attempts<<",\"initialize_status\":"<<stats.initialize_status
     <<",\"source_fps_num\":"<<stats.source_fps_num<<",\"source_fps_den\":"<<stats.source_fps_den<<",\"source_async\":"<<stats.source_async
-    <<",\"initialize_error\":"<<quoted(stats.initialize_error)<<"}\n";
+    <<",\"initialize_error\":"<<quoted(stats.initialize_error)
+    <<",\"encode_errors\":"<<stats.encode_errors<<",\"reconfigure_errors\":"<<stats.reconfigure_errors<<",\"lock_errors\":"<<stats.lock_errors
+    <<",\"reconfigure_driver_calls\":"<<stats.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<stats.reconfigure_skips
+    <<",\"failure_api\":"<<quoted(stats.failure_api)<<",\"failure_status\":"<<stats.failure_status<<",\"failure_detail\":"<<quoted(stats.failure_detail)
+    <<",\"failure_width\":"<<stats.failure_width<<",\"failure_height\":"<<stats.failure_height<<",\"failure_pitch\":"<<stats.failure_pitch
+    <<",\"failure_flags\":"<<stats.failure_flags<<",\"failure_frame_index\":"<<stats.failure_frame_index<<",\"failure_buffer_format\":"<<stats.failure_buffer_format
+    <<",\"failure_source_map_entries\":"<<stats.failure_source_map_entries<<",\"failure_translated_map_entries\":"<<stats.failure_translated_map_entries
+    <<",\"failure_rate_num\":"<<stats.failure_rate_num<<",\"failure_rate_den\":"<<stats.failure_rate_den
+    <<",\"failure_reset\":"<<stats.failure_reset<<",\"failure_force_idr\":"<<stats.failure_force_idr<<"}\n";
   }else{Remote argument(process.value,sizeof(config));if(action==L"install")write(process.value,argument,&config,sizeof(config));result=call(process.value,address,action==L"install"?&argument:nullptr);std::cout<<"{\"pid\":"<<pid<<",\"action\":\""<<(action==L"install"?"install":"remove")<<"\",\"code\":"<<result<<"}\n";}
   FreeLibrary(local);return result?1:0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

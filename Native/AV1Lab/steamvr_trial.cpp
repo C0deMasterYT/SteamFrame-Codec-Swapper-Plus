@@ -50,7 +50,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI Av1InstallTrial(void* argument){
 }
 extern "C" __declspec(dllexport) DWORD WINAPI Av1RemoveTrial(void*){
  if(!installed)return 0;
- Av1BridgeStats state{sizeof(state),1};Av1GetLegacyBridgeStats(&state);
+ Av1BridgeStats state{sizeof(state),AV1_BRIDGE_STATS_VERSION};Av1GetLegacyBridgeStats(&state);
  // Existing tables/sessions retain callbacks; keep this DLL loaded until exit.
  if(MH_DisableHook(target)!=MH_OK)return 20;
  installed=false;return 0;

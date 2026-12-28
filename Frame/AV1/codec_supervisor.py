@@ -154,7 +154,7 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'recovery-diagnostics-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'encoder-call-diagnostics-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -364,9 +364,13 @@ class Supervisor:
   # Preserve the counter-only diagnosis before recovery destroys the encoder.
   atomic_json(self.directory/'encoder-failure.json',{'observed_epoch':time.time(),
    'codec':codec,'target_mbps':target,'fps':fps,'encoder':state})
-  raise RuntimeError('Encoder errors after codec change: initialization status '+str(state['initialize_status'])+
-   ', source '+str(state['width'])+'x'+str(state['height'])+' at '+str(state['source_fps_num'])+'/'+str(state['source_fps_den'])+
-   ' fps. See encoder-failure.json in the codec session directory.')
+  failure_api=state.get('failure_api') or 'unknown encoder call'
+  failure_status=state.get('failure_status',state.get('last_status'))
+  detail=state.get('failure_detail') or ''
+  raise RuntimeError('Encoder errors after codec change: '+failure_api+' status '+str(failure_status)+
+   ', initialization status '+str(state['initialize_status'])+', source '+str(state['width'])+'x'+str(state['height'])+' at '+
+   str(state['source_fps_num'])+'/'+str(state['source_fps_den'])+' fps. '+(detail[:300]+'. ' if detail else '')+
+   'See encoder-failure.json in the codec session directory.')
  def wait_decoder_available(self,initial=None,seconds=20,stop_error=None):
   """Wait for old VRLink and unknown decoder users, not unrelated Steam UI contexts."""
   deadline=time.monotonic()+seconds;receiver=initial;announced=False

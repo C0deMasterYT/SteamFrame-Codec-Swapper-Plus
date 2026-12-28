@@ -284,10 +284,21 @@ class Session:
 
     def client_stock(self):
         if self.own_mount():
-            self.stop_patched_processes()
-            if not self.own_mount():
-                raise RuntimeError('Client mount unexpectedly changed')
-            command(['umount', str(CLIENT)])
+            # CEF can keep a transient reference to the executable after
+            # the exact trial process exits. Retry only EBUSY-like failures
+            # on the same owned mount, never force or lazily detach it.
+            deadline = time.monotonic() + 10
+            while True:
+                self.stop_patched_processes()
+                if not self.own_mount():
+                    raise RuntimeError('Client mount unexpectedly changed')
+                try:
+                    command(['umount', str(CLIENT)])
+                    break
+                except RuntimeError as error:
+                    if 'target is busy' not in str(error).lower() or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.25)
         self.stock_client()
         self.attempted = False
         return {'restored': True, 'sha256': CLIENT_STOCK_SHA}

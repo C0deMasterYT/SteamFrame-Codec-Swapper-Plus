@@ -222,6 +222,27 @@ class Stock72Tests(unittest.TestCase):
                     stock.stock_guard()
                 decoder.assert_not_called()
 
+    def test_owned_busy_mount_retries_without_forced_detach(self):
+        session = stock.Session()
+        with patch.object(session, 'own_mount', return_value=True), \
+             patch.object(session, 'stop_patched_processes'), \
+             patch.object(session, 'stock_client'), \
+             patch.object(stock, 'command', side_effect=[RuntimeError('umount failed: target is busy.'), '']) as command, \
+             patch.object(stock.time, 'sleep'):
+            self.assertTrue(session.client_stock()['restored'])
+        self.assertEqual(command.call_count, 2)
+        self.assertEqual(command.call_args.args[0], ['umount', str(stock.CLIENT)])
+
+    def test_owned_busy_mount_refuses_changed_identity_on_retry(self):
+        session = stock.Session()
+        with patch.object(session, 'own_mount', side_effect=[True, True, False]), \
+             patch.object(session, 'stop_patched_processes'), \
+             patch.object(stock, 'command', side_effect=RuntimeError('umount failed: target is busy.')) as command, \
+             patch.object(stock.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'mount unexpectedly changed'):
+                session.client_stock()
+        command.assert_called_once()
+
     def test_close_acknowledges_only_verified_restoration(self):
         session = stock.Session()
         with patch.object(session, 'cleanup') as cleanup, patch.object(session, 'stock_client') as verify:
