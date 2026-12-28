@@ -43,20 +43,27 @@ void write(HANDLE process,Remote& buffer,const void* data,size_t size){
 }
 int wmain(int argc,wchar_t** argv){
  try{
-  if(argc!=4&&argc!=7&&argc!=8&&argc!=9)throw std::runtime_error("Use trial_control PID DLL install|stats|identity|remove [average_bps peak_bps fixed_target [fps [codec]]]");
+  if(argc!=4&&argc!=7&&argc!=8&&argc!=9&&argc!=10&&argc!=11&&argc!=15)throw std::runtime_error("Use trial_control PID DLL install|stats|identity|remove [average_bps peak_bps fixed_target [fps [codec [gop_seconds [output_bit_depth [preset vbv_frames multipass cbr]]]]]]");
   const auto pid=std::stoul(argv[1]);const auto path=std::filesystem::canonical(argv[2]).wstring();const std::wstring action=argv[3];
   if(action!=L"install"&&action!=L"stats"&&action!=L"remove"&&action!=L"identity")throw std::runtime_error("Unknown trial action");
-  Av1TrialConfig config{sizeof(config),3,100000000,115000000,0,120,1};
+  Av1TrialConfig config{sizeof(config),AV1_TRIAL_CONFIG_VERSION,100000000,115000000,0,120,1,1,8,2,1,0,0};
   if(argc>=7){
    if(action!=L"install")throw std::runtime_error("Budget arguments require install");
    auto number=[](const wchar_t* input){size_t count=0;const auto value=std::stoull(input,&count);if(count!=wcslen(input)||value>UINT32_MAX)throw std::runtime_error("Invalid budget argument");return static_cast<uint32_t>(value);};
    config.average_bps=number(argv[4]);config.peak_bps=number(argv[5]);config.fixed_target=number(argv[6]);
    if(argc>=8)config.fps=number(argv[7]);
-   if(argc==9)config.codec=number(argv[8]);
+   if(argc>=9)config.codec=number(argv[8]);
+   if(argc>=10)config.gop_seconds=number(argv[9]);
+   if(argc>=11)config.output_bit_depth=number(argv[10]);
+   if(argc==15){
+    config.preset=number(argv[11]);config.vbv_frames=number(argv[12]);config.multipass=number(argv[13]);config.cbr=number(argv[14]);
+    if(config.preset<1||config.preset>7||config.vbv_frames<1||config.vbv_frames>16||config.multipass>2||config.cbr>1)
+     throw std::runtime_error("Invalid encoder profile");
+   }
   }
-  const auto average_limit=config.codec==2?500000000u:200000000u;
-  const auto peak_limit=config.codec==2?500000000u:230000000u;
-  if(config.average_bps<1000000||config.average_bps>average_limit||config.peak_bps<config.average_bps||config.peak_bps>peak_limit||config.fixed_target>1||(config.fps!=90&&config.fps!=120)||(config.codec!=1&&config.codec!=2))throw std::runtime_error("Trial budget/rate/codec outside lab bounds (H.264 500 Mbps; AV1 200 Mbps)");
+  const auto average_limit=config.codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
+  const auto peak_limit=config.codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
+  if(config.average_bps<1000000||config.average_bps>average_limit||config.peak_bps<config.average_bps||config.peak_bps>peak_limit||config.fixed_target>1||(config.fps!=90&&config.fps!=120)||(config.codec!=1&&config.codec!=2)||config.gop_seconds<1||config.gop_seconds>3||(config.codec!=1&&config.gop_seconds!=1)||(config.output_bit_depth!=8&&config.output_bit_depth!=10)||(config.codec!=1&&config.output_bit_depth!=8))throw std::runtime_error("Trial budget/rate/codec outside lab bounds (H.264 500 Mbps; AV1 480 Mbps)");
   Handle process{OpenProcess(PROCESS_CREATE_THREAD|PROCESS_VM_OPERATION|PROCESS_VM_READ|PROCESS_VM_WRITE|PROCESS_QUERY_INFORMATION,FALSE,pid)};
   if(!process.value)throw std::runtime_error("Cannot open SteamVR server");
   wchar_t image[32768];DWORD length=32768;USHORT machine=0,native=0;
@@ -82,12 +89,13 @@ int wmain(int argc,wchar_t** argv){
   auto address=reinterpret_cast<uint8_t*>(remote)+(reinterpret_cast<uint8_t*>(symbol)-reinterpret_cast<uint8_t*>(local));
   DWORD result=0;
   if(action==L"identity"){
-   Av1TrialIdentity identity{sizeof(identity),1};Remote argument(process.value,sizeof(identity));write(process.value,argument,&identity,sizeof(identity));
+   Av1TrialIdentity identity{sizeof(identity),AV1_TRIAL_IDENTITY_VERSION};Remote argument(process.value,sizeof(identity));write(process.value,argument,&identity,sizeof(identity));
    result=call(process.value,address,&argument);SIZE_T read=0;
    if(result||!ReadProcessMemory(process.value,argument.address,&identity,sizeof(identity),&read)||read!=sizeof(identity))throw std::runtime_error("Codec identity unavailable");
-   std::cout<<"{\"codec\":\""<<(identity.codec==1?"AV1":identity.codec==2?"H.264":"Unknown")<<"\",\"fps\":"<<identity.fps<<",\"average_bps\":"<<identity.average_bps<<",\"peak_bps\":"<<identity.peak_bps<<"}\n";
+   std::cout<<"{\"codec\":\""<<(identity.codec==1?"AV1":identity.codec==2?"H.264":"Unknown")<<"\",\"fps\":"<<identity.fps<<",\"average_bps\":"<<identity.average_bps<<",\"peak_bps\":"<<identity.peak_bps<<",\"gop_seconds\":"<<identity.gop_seconds<<",\"gop_frames\":"<<identity.gop_frames<<",\"input_bit_depth\":"<<identity.input_bit_depth<<",\"output_bit_depth\":"<<identity.output_bit_depth
+    <<",\"preset\":"<<identity.preset<<",\"vbv_frames\":"<<identity.vbv_frames<<",\"multipass\":"<<identity.multipass<<",\"cbr\":"<<identity.cbr<<"}\n";
   }else if(action==L"stats"){
-   Av1BridgeStats stats{sizeof(stats),1};Remote argument(process.value,sizeof(stats));write(process.value,argument,&stats,sizeof(stats));
+   Av1BridgeStats stats{sizeof(stats),AV1_BRIDGE_STATS_VERSION};Remote argument(process.value,sizeof(stats));write(process.value,argument,&stats,sizeof(stats));
    result=call(process.value,address,&argument);SIZE_T read=0;
    if(result||!ReadProcessMemory(process.value,argument.address,&stats,sizeof(stats),&read)||read!=sizeof(stats))throw std::runtime_error("Trial stats unavailable");
    std::cout<<"{\"pid\":"<<pid<<",\"tables\":"<<stats.tables<<",\"opens\":"<<stats.opens<<",\"initializes\":"<<stats.initializes
@@ -96,8 +104,26 @@ int wmain(int argc,wchar_t** argv){
     <<",\"average_bps\":"<<stats.average_bps<<",\"peak_bps\":"<<stats.peak_bps<<",\"last_status\":"<<stats.last_status
     <<",\"initialize_attempts\":"<<stats.initialize_attempts<<",\"initialize_status\":"<<stats.initialize_status
     <<",\"source_fps_num\":"<<stats.source_fps_num<<",\"source_fps_den\":"<<stats.source_fps_den<<",\"source_async\":"<<stats.source_async
-    <<",\"initialize_error\":"<<quoted(stats.initialize_error)<<"}\n";
+    <<",\"initialize_error\":"<<quoted(stats.initialize_error)
+    <<",\"encode_errors\":"<<stats.encode_errors<<",\"reconfigure_errors\":"<<stats.reconfigure_errors<<",\"lock_errors\":"<<stats.lock_errors
+    <<",\"reconfigure_driver_calls\":"<<stats.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<stats.reconfigure_skips
+    <<",\"failure_api\":"<<quoted(stats.failure_api)<<",\"failure_status\":"<<stats.failure_status<<",\"failure_detail\":"<<quoted(stats.failure_detail)
+    <<",\"failure_width\":"<<stats.failure_width<<",\"failure_height\":"<<stats.failure_height<<",\"failure_pitch\":"<<stats.failure_pitch
+    <<",\"failure_flags\":"<<stats.failure_flags<<",\"failure_frame_index\":"<<stats.failure_frame_index<<",\"failure_buffer_format\":"<<stats.failure_buffer_format
+    <<",\"failure_source_map_entries\":"<<stats.failure_source_map_entries<<",\"failure_translated_map_entries\":"<<stats.failure_translated_map_entries
+    <<",\"failure_rate_num\":"<<stats.failure_rate_num<<",\"failure_rate_den\":"<<stats.failure_rate_den
+    <<",\"failure_reset\":"<<stats.failure_reset<<",\"failure_force_idr\":"<<stats.failure_force_idr
+    <<",\"source_external_me_hints\":"<<stats.source_external_me_hints<<",\"effective_external_me_hints\":"<<stats.effective_external_me_hints
+    <<",\"reconfigure_source_external_me_hints\":"<<stats.reconfigure_source_external_me_hints
+    <<",\"reconfigure_effective_external_me_hints\":"<<stats.reconfigure_effective_external_me_hints
+    <<",\"keyframe_locks\":"<<stats.keyframe_locks<<",\"last_keyframe_lock\":"<<stats.last_keyframe_lock
+    <<",\"last_keyframe_interval_locks\":"<<stats.last_keyframe_interval_locks
+    <<",\"picture_force_idr_requests\":"<<stats.picture_force_idr_requests<<",\"reconfigure_force_idr_requests\":"<<stats.reconfigure_force_idr_requests
+    <<",\"reconfigure_reset_requests\":"<<stats.reconfigure_reset_requests
+    <<",\"last_picture_type\":"<<stats.last_picture_type<<",\"last_frame_avg_qp\":"<<stats.last_frame_avg_qp<<",\"last_frame_bytes\":"<<stats.last_frame_bytes<<",\"input_bit_depth\":"<<stats.input_bit_depth<<",\"output_bit_depth\":"<<stats.output_bit_depth<<",\"bitstream_bit_depth\":"<<stats.bitstream_bit_depth<<",\"last_source_buffer_format\":"<<stats.last_source_buffer_format<<"}\n";
   }else{Remote argument(process.value,sizeof(config));if(action==L"install")write(process.value,argument,&config,sizeof(config));result=call(process.value,address,action==L"install"?&argument:nullptr);std::cout<<"{\"pid\":"<<pid<<",\"action\":\""<<(action==L"install"?"install":"remove")<<"\",\"code\":"<<result<<"}\n";}
   FreeLibrary(local);return result?1:0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
+
+

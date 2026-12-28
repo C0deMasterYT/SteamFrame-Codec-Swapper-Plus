@@ -37,6 +37,49 @@ public sealed class SteamVrDriverTests : IDisposable
     }
 
     [Fact]
+    public void Changed_or_missing_settings_resources_trigger_a_driver_update()
+    {
+        var relative = Path.Combine("resources", "settings", "settingsschema.vrsettings");
+        _driver.Install();
+        Directory.CreateDirectory(Path.Combine(Package, "resources", "settings"));
+        File.WriteAllText(Path.Combine(Package, relative), "[]");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.Equal(SteamVrDriverState.Installed, _driver.Inspect());
+        File.WriteAllText(Path.Combine(Installed, relative), "older");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.Equal("[]", File.ReadAllText(Path.Combine(Installed, relative)));
+    }
+
+    [Fact]
+    public void Updating_removes_only_retired_codec_swapper_page_resources()
+    {
+        _driver.Install();
+        string[] retired = ["resources/settings/settingsschema.vrsettings",
+            "resources/settings/default.vrsettings", "resources/localization/localization.json",
+            "resources/localization/localization_en_us.json"];
+        foreach (var relative in retired)
+        {
+            var path = Path.Combine(Installed, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "old Codec Swapper page");
+        }
+        var unrelated = Path.Combine(Installed, "resources", "keep.txt");
+        File.WriteAllText(unrelated, "keep");
+        var valve = Path.Combine(_root, "drivers", "vrlink", retired[0]);
+        Directory.CreateDirectory(Path.GetDirectoryName(valve)!);
+        File.WriteAllText(valve, "Steam Link");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.All(retired, relative => Assert.False(File.Exists(Path.Combine(Installed, relative))));
+        Assert.Equal("keep", File.ReadAllText(unrelated));
+        Assert.Equal("Steam Link", File.ReadAllText(valve));
+        Assert.Equal(SteamVrDriverState.Installed, _driver.Inspect());
+        Assert.Single(_calls);
+    }
+
+    [Fact]
     public void Installing_or_removing_also_unregisters_the_folder_used_before_the_rename()
     {
         Directory.CreateDirectory(Legacy);
@@ -67,6 +110,32 @@ public sealed class SteamVrDriverTests : IDisposable
         _driver.Install();
         Assert.Equal(SteamVrDriverState.Installed, _driver.Inspect());
         Assert.Equal("v2", File.ReadAllText(Path.Combine(Installed, "bin", "win64", "driver_steamframe.dll")));
+    }
+
+    [Fact]
+    public void Automatic_exit_removes_our_driver_and_preserves_other_files_and_registrations()
+    {
+        var other = Path.Combine(_root, "other-driver");
+        Run(["adddriver", other]);
+        _driver.Install();
+        var keep = Path.Combine(Installed, "keep.txt");
+        File.WriteAllText(keep, "unrelated");
+        _driver.UnregisterForExit();
+        Assert.False(_driver.IsRegistered());
+        Assert.False(_driver.HasInstalledFiles);
+        Assert.Equal("unrelated", File.ReadAllText(keep));
+        Assert.Contains(JsonSerializer.Serialize(other), File.ReadAllText(Paths));
+        _driver.UnregisterForExit();
+        Assert.Single(_calls.Where(call => call[0] == "removedriver"));
+    }
+
+    [Fact]
+    public void Failed_registration_check_keeps_the_driver_files()
+    {
+        _driver.Install();
+        File.WriteAllText(Paths, """{"external_drivers":"unreadable"}""");
+        Assert.Throws<InvalidDataException>(() => _driver.UnregisterForExit());
+        Assert.True(_driver.HasInstalledFiles);
     }
 
     [Fact]

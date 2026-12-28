@@ -9,6 +9,7 @@ public enum BitrateBackupState { Missing, VerifiedOriginal, Mismatch }
 public sealed record BitratePatchStatus(string FilePath, string BackupPath, BitratePatchState State,
     BitrateBackupState BackupState, string? Sha256, string? BackupSha256, bool VrServerRunning, string Message)
 {
+    public int? InstalledCapMbps { get; init; }
     public bool IsSupported => State is BitratePatchState.Original or BitratePatchState.Patched;
     public bool IsPatched => State == BitratePatchState.Patched;
     public bool CanApply => State == BitratePatchState.Original && BackupState != BitrateBackupState.Mismatch && !VrServerRunning;
@@ -18,6 +19,16 @@ public sealed record BitratePatchStatus(string FilePath, string BackupPath, Bitr
     public bool CapsOnly { get; init; }
     public string InstalledVersion { get; init; } = "SteamVR build unavailable for this file";
     public string VerificationError { get; init; } = "";
+    public string LimitStatus => State switch
+    {
+        BitratePatchState.Missing => "Steam Link DLL not found",
+        BitratePatchState.Unavailable => "Driver or recovery file check failed",
+        BitratePatchState.Unsupported => "Unsupported or modified Steam Link DLL",
+        _ when BackupState == BitrateBackupState.Mismatch => "Driver backup mismatch",
+        BitratePatchState.Patched => (InstalledCapMbps is int cap ? $"Installed ceiling of {cap:N0} Mbps" : "Driver override installed") +
+            (BackupState == BitrateBackupState.Missing ? " (backup missing)" : CapsOnly ? " (limits only)" : ""),
+        _ => "Stock limits of 232 / 350 Mbps" + (CapsOnly ? " (limits only)" : "")
+    };
     public string Compatibility => IsSupported && CapsOnly
         ? "Only the bitrate caps are recognised in this driver (HEVC level unchanged)."
         : IsSupported
@@ -57,17 +68,26 @@ public sealed class BitratePatcher
         var full = NormalizePath(path); await OperationGate.WaitAsync(cancellationToken);
         try { return await InspectCoreAsync(full, cancellationToken); } finally { OperationGate.Release(); }
     }
-    public async Task<BitratePatchStatus> ApplyAsync(string path, CancellationToken cancellationToken = default)
+    public Task<BitratePatchStatus> ApplyAsync(string path, CancellationToken cancellationToken = default) =>
+        InstallAsync(path, false, cancellationToken);
+
+    public Task<BitratePatchStatus> ApplyAutoAsync(string path, CancellationToken cancellationToken = default) =>
+        InstallAsync(path, true, cancellationToken);
+
+    private async Task<BitratePatchStatus> InstallAsync(string path, bool auto, CancellationToken cancellationToken)
     {
         var full = NormalizePath(path); await OperationGate.WaitAsync(cancellationToken);
         try
         {
             var status = await InspectCoreAsync(full, cancellationToken); RequireSupported(status);
+            if (auto && status.IsPatched && status.InstalledCapMbps != PatchManifest.AutoCapMbps)
+                throw new InvalidOperationException("Restore the existing override first, then install the 1,000 Mbps ceiling.");
             if (status.IsPatched) { if (status.BackupState == BitrateBackupState.VerifiedOriginal) DeleteStaleBackups(full, status.BackupPath); return status; }
             EnsureVrServerStopped();
             var original = await ReadBoundedAsync(full, cancellationToken);
             var plan = await ResolvePlanAsync(full, original, cancellationToken);
             RequireHash(original, status.Sha256!); RequireHash(original, plan.OriginalSha256); ValidateSegments(original, plan, false);
+            if (auto) plan = WithAutoCeiling(original, plan);
             var patched = (byte[])original.Clone();
             foreach (var change in plan.Changes) { RequireSegment(patched, change.FileOffset, change.OriginalBytes); change.PatchedBytes.CopyTo(patched, change.FileOffset); }
             RequireHash(patched, plan.PatchedSha256);
@@ -133,7 +153,7 @@ public sealed class BitratePatcher
                     if (File.Exists(backup + ".patch.json"))
                     {
                         var receipt = await ReadReceiptAsync(backup + ".patch.json", ct);
-                        if (!(state == BitratePatchState.Original && IsSupersededCapsReceipt(receipt, plan, data))) RequireReceipt(receipt, plan);
+                        if (!(state == BitratePatchState.Original && CanReplaceReceipt(receipt, plan, data))) RequireReceipt(receipt, plan);
                     }
                 }
             }
@@ -152,19 +172,21 @@ public sealed class BitratePatcher
         var message = state switch
         {
             BitratePatchState.Unsupported => "This driver does not match a supported bitrate-patch layout. It may be a newer SteamVR version or a modified file. Update this app and check again; if it still fails, copy driver details below when reporting it. Patching is blocked.",
-            BitratePatchState.Unavailable => "The driver or its recovery files could not be verified. Check the verification reason in Driver file and verification below, or copy driver details for help. Patching and restore are blocked.",
+            BitratePatchState.Unavailable => "The driver or its recovery files could not be verified. Keep the backups and check the verification details. Patching and restore are blocked.",
+            BitratePatchState.Missing => "The Steam Link driver_vrlink.dll file was not found. Check the SteamVR installation path in the driver details.",
             _ when backupState == BitrateBackupState.Mismatch => "The backup does not match this driver version or has been modified. Patching and restore are blocked. Keep the backup and copy driver details for recovery help.",
-            BitratePatchState.Missing => "Select the SteamVR driver_vrlink.dll file.",
-            BitratePatchState.Original when plan!.CapsOnly => "This driver's HEVC level code is not recognised: only the 500 Mbps caps can be patched. H.264 is the safer choice; stock HEVC may not hold high bitrates.",
+            BitratePatchState.Original when plan!.CapsOnly => "The 500 and 1,000 Mbps overrides can change both limits. The HEVC level will stay unchanged, so the encoder may limit the rate.",
             BitratePatchState.Patched when plan!.CapsOnly && backupState == BitrateBackupState.VerifiedOriginal => "The caps-only 500 Mbps patch is installed with a verified matching original backup. The HEVC level is unchanged.",
-            BitratePatchState.Original => "Validated compatible driver: 500 Mbps and HEVC 6.2 patch available.",
+            BitratePatchState.Original => "The 500 and 1,000 Mbps driver overrides are available with the HEVC 6.2 adjustment.",
             BitratePatchState.Patched when backupState == BitrateBackupState.Missing => "The 500 Mbps patch is verified, but this version's original backup is missing. Restore is unavailable. Restore the matching backup, or use SteamVR's Verify files to recover Valve's driver.",
             BitratePatchState.Patched => "The 500 Mbps and HEVC 6.2 patch is installed with a verified matching original backup.",
             _ => "Unrecognized driver layout; no changes are allowed."
         };
+        if (state == BitratePatchState.Patched && plan?.CapMbps == PatchManifest.AutoCapMbps)
+            message = message.Replace("500 Mbps", "1,000 Mbps", StringComparison.Ordinal);
         if (running && state is BitratePatchState.Original or BitratePatchState.Patched) message += " Close SteamVR before replacing the driver.";
         return new(path, backup, state, backupState, hash, backupHash, running, message)
-        { CapsOnly = plan?.CapsOnly == true, InstalledVersion = DriverCompatibility.InstalledVersion(path), VerificationError = error ?? "" };
+        { InstalledCapMbps = state == BitratePatchState.Patched ? plan?.CapMbps : null, CapsOnly = plan?.CapsOnly == true, InstalledVersion = DriverCompatibility.InstalledVersion(path), VerificationError = error ?? "" };
     }
     private PatchManifest PlanForOriginal(byte[] bytes)
     {
@@ -174,10 +196,49 @@ public sealed class BitratePatcher
         if (hash == PatchManifest.SupportedStableOriginalSha256) return PatchManifest.LoadStable();
         return AdaptivePatchScanner.Discover(bytes);
     }
-    // A caps-only receipt left by an earlier app version (or before SteamVR re-verified its files) for an original that now has a full patch.
-    private static bool IsSupersededCapsReceipt(PatchManifest receipt, PatchManifest plan, byte[] original) =>
-        receipt.CapsOnly && !plan.CapsOnly && receipt.OriginalSha256 == plan.OriginalSha256 &&
-        receipt.DescribesSamePatch(AdaptivePatchScanner.DiscoverCapsOnly(original));
+    // Derive only the two data constants from a verified, reproducible 500 Mbps plan.
+    // The reference hashes, other changes, backup location and old receipts remain valid.
+    internal static PatchManifest WithAutoCeiling(byte[] original, PatchManifest basis)
+    {
+        basis.Validate(requirePinned: false);
+        RequireHash(original, basis.OriginalSha256);
+        ValidateSegments(original, basis, false);
+        var image = (byte[])original.Clone();
+        foreach (var delta in basis.Changes) delta.PatchedBytes.CopyTo(image, delta.FileOffset);
+        RequireHash(image, basis.PatchedSha256);
+        var caps = basis.Changes.Where(x => x.PatchedHex.Equals("0000fa43", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (basis.CapMbps != 500 || caps.Length != 2 ||
+            !caps.Select(x => x.OriginalHex.ToLowerInvariant()).Order().SequenceEqual(new[] { "00006843", "0000af43" }))
+            throw new InvalidDataException("The verified plan does not contain both expected Steam Link bitrate limits.");
+        var bytes = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes, PatchManifest.AutoCapMbps);
+        var changes = basis.Changes.Select(x => caps.Contains(x) ? new PatchSegment
+        {
+            FileOffset = x.FileOffset, OriginalHex = x.OriginalHex, Reason = x.Reason,
+            PatchedHex = Convert.ToHexString(bytes).ToLowerInvariant()
+        } : x).ToArray();
+        foreach (var cap in caps) bytes.CopyTo(image, cap.FileOffset);
+        var result = new PatchManifest
+        {
+            SchemaVersion = basis.SchemaVersion, FileLength = original.Length, CapMbps = PatchManifest.AutoCapMbps,
+            HevcLevel = basis.HevcLevel, OriginalSha256 = basis.OriginalSha256, PatchedSha256 = Hash(image), Changes = changes
+        };
+        result.Validate(requirePinned: false);
+        return result;
+    }
+
+    private static PatchManifest Reproduce(PatchManifest receipt, PatchManifest basis, byte[] original)
+    {
+        if (receipt.CapsOnly && !basis.CapsOnly) basis = AdaptivePatchScanner.DiscoverCapsOnly(original);
+        return receipt.CapMbps == PatchManifest.AutoCapMbps ? WithAutoCeiling(original, basis) : basis;
+    }
+    private bool CanReplaceReceipt(PatchManifest receipt, PatchManifest plan, byte[] original)
+    {
+        if (receipt.OriginalSha256 != plan.OriginalSha256 || receipt.DescribesSamePatch(plan)) return false;
+        if (receipt.CapMbps == plan.CapMbps && !(receipt.CapsOnly && !plan.CapsOnly)) return false;
+        var basis = plan.CapMbps == 500 ? plan : plan.CapsOnly ? AdaptivePatchScanner.DiscoverCapsOnly(original) : PlanForOriginal(original);
+        return receipt.DescribesSamePatch(Reproduce(receipt, basis, original));
+    }
     internal static BitratePatchState ClassifyHash(string hash, PatchManifest plan) =>
         hash == plan.OriginalSha256 ? BitratePatchState.Original :
         hash == plan.PatchedSha256 ? BitratePatchState.Patched :
@@ -194,18 +255,26 @@ public sealed class BitratePatcher
             // Receipt recognition requires the retained original to reproduce the
             // semantic discovery. Arbitrary receipt offsets are never trusted.
             var candidates = new List<PatchManifest>();
+            string? receiptError = null;
             foreach (var receiptPath in Directory.EnumerateFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".steam-frame-bitrate-*.bak.patch.json").Take(128))
             {
                 PatchManifest receipt;
                 try { receipt = await ReadReceiptAsync(receiptPath, ct); }
-                catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or OverflowException) { continue; }
+                catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or OverflowException)
+                {
+                    // A stale receipt for another build must not hide a verified pair. The exact
+                    // receipt for the selected plan is checked again by InspectCoreAsync.
+                    receiptError ??= $"Could not verify {Path.GetFileName(receiptPath)}. {error.Message}";
+                    continue;
+                }
                 if (receipt.PatchedSha256 != hash) continue;
                 var backup = GetBackupPath(path, receipt.OriginalSha256);
-                if (receiptPath != backup + ".patch.json") continue;
+                if (!receiptPath.Equals(backup + ".patch.json", OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
                 try
                 {
                     var original = await ReadVerifiedAsync(backup, receipt, false, ct);
-                    RequireReceipt(receipt, receipt.CapsOnly ? AdaptivePatchScanner.DiscoverCapsOnly(original) : PlanForOriginal(original)); ValidateSegments(data, receipt, true);
+                    RequireReceipt(receipt, Reproduce(receipt, receipt.CapsOnly ? AdaptivePatchScanner.DiscoverCapsOnly(original) : PlanForOriginal(original), original)); ValidateSegments(data, receipt, true);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or OverflowException or InvalidOperationException)
                 { throw new IOException("The patch receipt matches this file, but its original backup or patch could not be verified: " + error.Message, error); }
@@ -214,11 +283,16 @@ public sealed class BitratePatcher
             if (candidates.Count == 0)
             {
                 // An unpatched driver the full scan refuses may still have recognisable bitrate caps.
-                try { return AdaptivePatchScanner.DiscoverOrCapsOnly(data); }
-                catch (Exception error) when (error is InvalidDataException or OverflowException or InvalidOperationException) { }
+                try { return AdaptivePatchScanner.DiscoverCapsOnly(data, ex.Message); }
+                catch (Exception error) when (error is InvalidDataException or OverflowException or InvalidOperationException)
+                {
+                    var reason = ex.Message == error.Message ? ex.Message : $"{ex.Message} Limits check failed. {error.Message}";
+                    if (receiptError != null)
+                        throw new IOException($"Driver layout check failed. {reason} {receiptError}", error);
+                    throw new InvalidDataException($"Driver layout check failed. {reason} No verified patch receipt and matching original backup were found for this file.", error);
+                }
             }
-            if (candidates.Count != 1) throw new InvalidDataException($"Driver layout check: {ex.Message} " +
-                (candidates.Count == 0 ? "No verified patch receipt and matching original backup were found for this file." : "More than one patch receipt matches this file."), ex);
+            if (candidates.Count != 1) throw new InvalidDataException("More than one patch receipt matches this file.", ex);
             return candidates[0];
         }
     }
@@ -266,12 +340,12 @@ public sealed class BitratePatcher
         }
         finally { DeleteOwnTemporary(temp); }
     }
-    private static async Task EnsureReceiptAsync(string path, PatchManifest plan, byte[] original, CancellationToken ct)
+    private async Task EnsureReceiptAsync(string path, PatchManifest plan, byte[] original, CancellationToken ct)
     {
         if (File.Exists(path))
         {
             var existing = await ReadReceiptAsync(path, ct);
-            if (!IsSupersededCapsReceipt(existing, plan, original)) { RequireReceipt(existing, plan); return; }
+            if (!CanReplaceReceipt(existing, plan, original)) { RequireReceipt(existing, plan); return; }
             File.Delete(path);
         }
         var temp = UniqueSibling(path, "receipt");

@@ -8,6 +8,8 @@ public sealed class HudMessage
 {
     /// <summary>To the helper: view, settings, quit. From the helper: action, settings, log.</summary>
     [JsonPropertyName("t")] public string Type { get; set; } = "";
+    public ProfileView? Profile { get; set; }
+    public int Value { get; set; }
     public HudView? View { get; set; }
     public HudSettings? Settings { get; set; }
     /// <summary>Action kind: codec, bitrate, width or encoder.</summary>

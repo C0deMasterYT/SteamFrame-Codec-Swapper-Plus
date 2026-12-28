@@ -137,6 +137,42 @@ public sealed class SetupCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task Saved_pairing_does_not_hide_a_missing_local_runtime()
+    {
+        var check = Make();
+        File.WriteAllText(Path.Combine(_root, "known_hosts"), KeyScanLine("frame", "ssh-ed25519") + "\n");
+        _vault.Stored = "pw";
+        Assert.True(check.IsConfigured());
+        Assert.True(check.HasLocalPrerequisites);
+        File.Delete(Path.Combine(_root, "lab", "runtime", "python.exe"));
+        Assert.False(check.HasLocalPrerequisites);
+        Assert.Equal("runtime", (await check.RunAsync()).Blocking?.Id);
+    }
+
+    [Fact]
+    public async Task Key_generation_failure_offers_an_existing_key_without_replacing_it()
+    {
+        var check = MakeWithTrayKey(out _);
+        _runner.Handler = (_, _, _) => new(1, "", "key creation failed");
+        var result = await check.RunAsync();
+        Assert.Equal("key", result.Blocking?.Id);
+        Assert.Equal(StepState.NeedsAction, result.Blocking!.State);
+        Assert.False(result.IsComplete);
+    }
+
+    [Fact]
+    public async Task Changed_host_key_does_not_offer_a_password_retry()
+    {
+        var check = Make();
+        File.WriteAllText(Path.Combine(_root, "known_hosts"), KeyScanLine("frame", "ssh-ed25519") + "\n");
+        _runner.Handler = (_, _, _) => new(255, "", "REMOTE HOST IDENTIFICATION HAS CHANGED!");
+        var result = await check.RunAsync();
+        Assert.False(result.Blocking!.RetryPassword);
+        Assert.Null(_vault.Stored);
+        Assert.Single(_runner.Calls);
+    }
+
+    [Fact]
     public async Task RejectedPasswordIsNotStored()
     {
         var check = Make();
@@ -144,6 +180,7 @@ public sealed class SetupCheckTests : IDisposable
         _runner.Handler = (_, _, input) => input is null ? new(0, "", "") : new(1, "", "Sorry, try again.");
         var report = await check.RunAsync("wrong");
         Assert.Equal(StepState.Failed, report.Steps.Single(s => s.Id == "password").State);
+        Assert.True(report.Blocking!.RetryPassword);
         Assert.Null(_vault.Stored);
         Assert.False(report.IsComplete);
     }

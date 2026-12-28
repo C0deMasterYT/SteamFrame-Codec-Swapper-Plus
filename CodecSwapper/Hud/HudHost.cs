@@ -26,8 +26,10 @@ public static class HudHost
             if (Environment.TickCount64 - checkedAt >= 1000) { checkedAt = Environment.TickCount64; running = OpenVrOverlayApi.IsVrServerRunning(); }
             return running;
         }
-        var hud = new HudController(new OpenVrOverlayApi(SteamPaths.Current.SteamVrRoot, Log, Path.Combine(AppData.Root, "HudInput")), settings, () => { lock (gate) return view; }, actions,
-            () => Send(new() { Type = "settings", Settings = settings }), PcVrRunning, Log);
+        var api = new OpenVrOverlayApi(SteamPaths.Current.SteamVrRoot, Log, Path.Combine(AppData.Root, "HudInput"));
+        var dashboard = new StreamDashboard(api, (key, value) => Send(new() { Type = "profile-action", Kind = key, Value = value }), Log);
+        var hud = new HudController(api, settings, () => { lock (gate) return view; }, actions,
+            () => Send(new() { Type = "settings", Settings = settings }), PcVrRunning, Log) { Dashboard = dashboard };
 
         var reader = new Thread(() =>
         {
@@ -47,6 +49,9 @@ public static class HudHost
                         // The helper owns the placement while the user is moving the HUD.
                         if (!hud.Repositioning) { settings.Placement = message.Settings.Placement; settings.WidthMeters = message.Settings.WidthMeters; settings.IconPlacement = message.Settings.IconPlacement; settings.IconWidthMeters = message.Settings.IconWidthMeters; }
                     }
+                    else if (message.Type == "profiles") dashboard.View = message.Profile;
+                    else if (message.Type == "show-profiles") dashboard.OpenRequested = true;
+                    else if (message.Type == "review-profiles") dashboard.ReviewRequested = true;
                     else if (message.Type == "quit") quit = true;
                 }
             }
@@ -69,6 +74,7 @@ public static class HudHost
 
     private sealed class HostActions(Action<HudMessage> send) : IHudActions
     {
+        public Task OpenProfilesAsync() { send(new() { Type = "action", Kind = "profiles" }); return Task.CompletedTask; }
         public Task SetCodecAsync(bool h264) { send(new() { Type = "action", Kind = "codec", H264 = h264 }); return Task.CompletedTask; }
         public Task SetBitrateAsync(int mbps) { send(new() { Type = "action", Kind = "bitrate", Mbps = mbps }); return Task.CompletedTask; }
         public Task SetWidthAsync(int width) { send(new() { Type = "action", Kind = "width", Width = width }); return Task.CompletedTask; }

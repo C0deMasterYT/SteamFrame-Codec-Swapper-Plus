@@ -18,6 +18,16 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr", "openvrpaths.vrpath"), null,
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamFrameTray", "Driver"));
 
+    // Remove only the four resources shipped by the retired Codec Swapper settings page.
+    // This folder is our own registered external driver, never Valve's vrlink directory.
+    private static readonly string[] RetiredPanelFiles =
+    [
+        "resources/settings/settingsschema.vrsettings",
+        "resources/settings/default.vrsettings",
+        "resources/localization/localization.json",
+        "resources/localization/localization_en_us.json"
+    ];
+
     private string InstalledDll => Path.Combine(installDirectory, "bin", "win64", "driver_steamframe.dll");
 
     public bool PackageAvailable => File.Exists(Path.Combine(packageDirectory, "bin", "win64", "driver_steamframe.dll"));
@@ -28,21 +38,42 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         if (!IsRegistered()) return SteamVrDriverState.NotInstalled;
         var package = Path.Combine(packageDirectory, "bin", "win64", "driver_steamframe.dll");
         if (!File.Exists(InstalledDll)) return SteamVrDriverState.Outdated;
-        return File.Exists(package) && !FilesEqual(package, InstalledDll) ? SteamVrDriverState.Outdated : SteamVrDriverState.Installed;
+        if (File.Exists(package) && !FilesEqual(package, InstalledDll)) return SteamVrDriverState.Outdated;
+        var resources = Path.Combine(packageDirectory, "resources");
+        if (Directory.Exists(resources))
+        {
+            foreach (var source in Directory.EnumerateFiles(resources, "*", SearchOption.AllDirectories))
+            {
+                var installed = Path.Combine(installDirectory, Path.GetRelativePath(packageDirectory, source));
+                if (!File.Exists(installed) || !FilesEqual(source, installed)) return SteamVrDriverState.Outdated;
+            }
+        }
+        if (PackageAvailable && RetiredPanelFiles.Any(relative =>
+                !File.Exists(Path.Combine(packageDirectory, relative)) && File.Exists(Path.Combine(installDirectory, relative))))
+            return SteamVrDriverState.Outdated;
+        return SteamVrDriverState.Installed;
     }
 
     public bool IsRegistered() => IsRegistered(installDirectory);
 
     private bool IsRegistered(string directory)
     {
-        try
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(pathsFile));
-            if (!document.RootElement.TryGetProperty("external_drivers", out var drivers) || drivers.ValueKind != JsonValueKind.Array) return false;
-            var wanted = Path.GetFullPath(directory).TrimEnd('\\');
-            return drivers.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String && string.Equals(Path.GetFullPath(d.GetString() ?? "").TrimEnd('\\'), wanted, StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or ArgumentException) { return false; }
+        try { return ReadRegistration(directory); }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidDataException) { return false; }
+    }
+
+    // Cleanup must distinguish absence from an unreadable driver list.
+    private bool ReadRegistration(string directory)
+    {
+        if (!File.Exists(pathsFile)) return false;
+        using var document = JsonDocument.Parse(File.ReadAllText(pathsFile));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Cannot verify SteamVR driver registration.");
+        if (!document.RootElement.TryGetProperty("external_drivers", out var drivers) || drivers.ValueKind == JsonValueKind.Null) return false;
+        if (drivers.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid SteamVR driver list.");
+        var wanted = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return drivers.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(d.GetString()!)), wanted, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Copies the driver into the tray's data folder and registers it. SteamVR must be closed: it holds the DLL while it runs.</summary>
@@ -56,6 +87,38 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         {
             var (code, output) = _run(["adddriver", installDirectory]);
             if (code != 0 || !IsRegistered()) throw new InvalidOperationException("SteamVR's driver registration failed: " + output.Trim());
+        }
+    }
+
+    private static readonly string[] InstalledFiles = [.. RetiredPanelFiles, "driver.vrdrivermanifest", "bin/win64/driver_steamframe.dll"];
+    private IEnumerable<string> DriverDirectories => new[] { installDirectory, legacyDirectory }.OfType<string>();
+    public bool HasInstalledFiles => DriverDirectories.Any(directory => InstalledFiles.Any(relative => File.Exists(Path.Combine(directory, relative))));
+    public bool NeedsExitCleanup => HasInstalledFiles || DriverDirectories.Any(ReadRegistration);
+
+    // Automatic exit never recursively deletes a directory. Unregister only our
+    // paths and remove only known application files, keeping unrelated files.
+    public void UnregisterForExit()
+    {
+        foreach (var directory in DriverDirectories)
+        {
+            if (ReadRegistration(directory))
+            {
+                var result = _run(["removedriver", directory]);
+                if (result.Code != 0 || !File.Exists(pathsFile) || ReadRegistration(directory))
+                    throw new InvalidOperationException("Could not unregister Codec Swapper. " + result.Output.Trim());
+            }
+            foreach (var relative in InstalledFiles)
+            {
+                var file = Path.Combine(directory, relative);
+                if (!File.Exists(file)) continue;
+                for (var parent = new DirectoryInfo(Path.GetDirectoryName(file)!); parent != null; parent = parent.Parent)
+                {
+                    if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Unexpected redirect in Codec Swapper driver directory.");
+                    if (parent.FullName.Equals(Path.GetFullPath(directory), StringComparison.OrdinalIgnoreCase)) break;
+                }
+                File.Delete(file);
+            }
         }
     }
 
@@ -88,6 +151,9 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, true);
         }
+        foreach (var relative in RetiredPanelFiles)
+            if (!File.Exists(Path.Combine(packageDirectory, relative)) && File.Exists(Path.Combine(installDirectory, relative)))
+                File.Delete(Path.Combine(installDirectory, relative));
     }
 
     private static bool FilesEqual(string a, string b)

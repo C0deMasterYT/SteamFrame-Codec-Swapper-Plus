@@ -6,17 +6,12 @@ This forked repository uses AI generated code. I don't like using AI for coding 
 <img width="80%" height="80%" alt="20261104192742_1" src="https://github.com/user-attachments/assets/e05d2c64-16c6-4170-ac62-db10f414b47b" />
 
 
-**Live H.264/HEVC switching up to 500 Mbps, NVENC tuning, stream monitor and in-VR HUD — with a separate experimental AV1/Main10 encoder lab.**
+**Choose HEVC, H.264 or stock 7.2 AV1 from the desktop or the Codec Swapper tab in the SteamVR dashboard.** This branch is a release candidate for hardware testing. Older release archives may lack these controls.
 
-The normal tray-app path remains the conservative H.264 / stock HEVC switch. It provides:
-
-- **Up to 500 Mbps** with the verified SteamVR bitrate patch (the unpatched driver's observed cap is 232 Mbps).
-- **Live H.264 switching** and a return to stock HEVC without restarting SteamVR itself; the Frame stream reconnects.
-- **Stream telemetry and an in-VR HUD** to inspect encoder and stream behaviour.
-
-It sits in your Windows system tray. Exiting it restores the stock HEVC path.
-
-> **Heads up:** this is an unofficial hobby tool, not made or supported by Valve. A SteamVR or Steam Link update can break it. That's why switching back to normal is always one click away.
+- Save a separate manual target, bandwidth mode, multi-link preference and NVENC options for each codec.
+- Adjust bitrate from 25 to 500 Mbps in 1 Mbps steps or let Steam Link adapt it automatically. The optional driver ceiling is 1,000 Mbps.
+- Try 8-bit or 10-bit AV1 output on the supported Steam Frame build. The current AV1 session uses a 90 Hz stream at 1024 × 4096 with a 480 Mbps encoder limit.
+- Inspect encoder output in the stream monitor. Change display and wrist HUD settings from the dashboard.
 
 ## What you need
 
@@ -28,33 +23,27 @@ It sits in your Windows system tray. Exiting it restores the stock HEVC path.
 ## Install
 
 1. **On the Frame:** turn on Developer Mode and set a user password (Developer → Set User Password).
-2. **Download** `CodecSwapper.zip` from the [releases page](https://github.com/C0deMasterYT/SteamFrame-Codec-Swapper-Plus/releases) and unzip the **whole** zip somewhere. `CodecSwapper.exe` needs the `CodecLab` and `Native` folders beside it.
-3. **Run `CodecSwapper.exe`.** The app is not signed, so Windows may warn: click *More info → Run anyway*.
-4. **Follow the setup window.** The app shows the Frame's fingerprint to trust once, creates its own SSH key and asks for the Frame password once. The password goes to Windows Credential Manager only after the Frame accepts it; it is never written to a file.
-5. **Right-click the tray icon → SteamVR driver → Install.** Required for H.264 and Encoder settings. (If you pick H.264 first, the app offers to install it. SteamVR is never restarted by the app.)
-6. **Pick H.264** or stay on Default (HEVC) from the tray menu. Start SteamVR and put your headset on. The app never starts SteamVR itself; with SteamVR closed, your choice is remembered and applied when it starts.
+2. **Build this branch** using the [Windows build instructions](docs/stream-profiles.md) or extract the whole matching package. Keep the CodecLab and Native folders beside CodecSwapper.exe.
+3. **Run CodecSwapper.exe** from that folder. Local builds are unsigned. Check the source and location before launching.
+4. Open **Setup and driver patches → Set up or check Frame**. The connection wizard also opens on the first manual launch if pairing is missing. Wake the headset, confirm the address and review the fingerprint. Enter the Frame user password when prompted. A successful connection check returns you to the driver controls when you choose **Continue to drivers**.
+5. Close SteamVR. Under **Codec Swapper SteamVR driver**, select **Install or update** for H.264 and HEVC encoder options. The separate Steam Link bitrate and slider patches are optional. Use **Refresh status** to check installed files.
+6. Choose **Go to stream settings** or open the **Codec Swapper** dashboard tab. SteamVR Settings keeps the Steam Link page. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
 
-To go back to normal, choose **Default (HEVC)** or exit the app.
+The desktop opens on launch. Minimize it to the taskbar to keep codec management and the VR dashboard running. Closing the window or choosing **App → Exit** restores Steam Link. If SteamVR is using the files, exit SteamVR normally and keep the Frame connected until cleanup finishes. You can cancel the wait to keep playing. The app restores the verified driver and slider backups, removes its external driver and undoes its recorded stream settings. Reinstall any wanted driver changes next session. Pairing and saved profiles stay on the PC. There is no system tray menu. The dashboard remains available even with the wrist HUD hidden.
 
-## Going above 232 Mbps
+## Bitrate and multi-link
 
-SteamVR's own driver streams at most 232 Mbps by default, and its slider stops at 350. This app's slider goes up to 500, but anything above 232 only takes effect with the verified bitrate patch.
+Manual and Auto control Steam Link's bandwidth policy. The expanded slider is available in Codec Swapper and can also be installed in Steam Link's own settings. Auto remembers the manual slider value and lets Steam Link choose its target. Choose **Allow** to permit the dongle and router together, **Off** to disable multi-link or **Follow Steam Link** to leave the existing setting alone. Permission to use two links does not confirm traffic on both.
 
-1. Close SteamVR.
-2. Tray menu → **Bitrate limit patch → Install**. If access is denied for patching a driver in a protected folder, choose *Restart as administrator* once.
-3. Set the bitrate you want. The app asks for the patch when you go above 350.
+For higher limits on supported drivers, close SteamVR and open **Drivers → Steam Link driver limits** in the desktop window. Choose **Install 500 Mbps driver ceiling** or **Install 1,000 Mbps driver ceiling** and confirm. The second option also sets the built-in Steam Link target slider to 25–500 Mbps on recognized settings layouts. It leaves the Auto toggle intact. On wildcard menus it adds an explicit slider and keeps the dynamic controls. Check for a duplicate slider on your SteamVR version. For a separate slider install, choose **Set Steam Link slider to 500 Mbps**. The app restores a verified 500 Mbps override before upgrading it. Use **Restore original driver** to restore the driver and **Restore Steam Link slider** to undo the separate slider change. Recheck after SteamVR updates.
 
-The patch keeps a verified backup of the original file. A SteamVR update overwrites the patch, so inspect and reinstall it after each update. The patch is hash-pinned to supported driver builds; it does not patch arbitrary versions.
+The driver ceiling is independent of throughput and encoder limits. H.264 remains capped at 500 Mbps. With AV1, a manual request of 500 Mbps allows up to 480 Mbps at the encoder. HEVC Auto can accept higher requests where the driver and encoder support them. No mode forces Steam Link to saturate the network.
 
-## Experimental AV1 and 10-bit (Main10)
+## AV1 on stock SteamOS 7.2
 
-A separate native AV1 lab now lives in [`Native/AV1Lab`](Native/AV1Lab/README.md). It uses the NVIDIA Video Codec SDK 12.1 in an isolated backend, so the older SDK 11.1 H.264/HEVC hook remains untouched.
+AV1 requires a supported NVIDIA AV1 encoder and matching kernel, Iris module, firmware and Frame client fingerprints. In **Frame connection**, pair the dongle address (`10.35.78.1`) or a reachable Wi-Fi address for the same headset. Stock 7.2 AV1 checks that SSH connection before asking for the Frame password. Steam Link manages the streaming links separately. A SteamVR restart can close a running game.
 
-The direct NVENC backend supports **AV1 Main 8-bit and 10-bit encoding**, including P010 10-bit input surfaces. It includes a GPU capability query and local encode tests for both 8-bit and 10-bit paths. See the [AV1 lab guide](docs/av1-lab.md) for build and test commands.
-
-**Important limitation:** the optional tray entry is a temporary **8-bit AV1 paired trial**, enabled only in packages built with `-IncludeExperimentalAV1` and the exact, fingerprint-validated Frame decoder module. It restarts SteamVR and uses a temporary Frame client/decoder override over the dedicated dongle. It is not general codec negotiation, it does not enable AV1 Main10 on the Frame, and it is not enabled in ordinary release packages by default. A successful NVENC encode on the PC does not prove the headset decoder, Frame client, Wi-Fi link or compositor can handle that stream. See [the paired-trial guide](Frame/AV1/README.md) before building or using it.
-
-The existing verified SteamVR bitrate patch remains capped at **500 Mbps**. This branch does not raise it to 1 Gbps: the patch offsets are pinned to exact driver builds, and a 1 Gbps ceiling would need a separate driver patch plus AV1 level/tier, decoder, packet-throughput and sustained presentation validation. A higher slider value by itself would not increase actual delivered bitrate.
+AV1 uses the stock decoder with a temporary Frame client mount. The 10-bit option controls AV1 output from the existing 8-bit input. This does not turn on HDR. Returning to HEVC or exiting SteamVR restores the client and session-owned settings. The session retains its 90-minute warning and later automatic recovery. If recovery is unconfirmed, stop and inspect the [session status and recovery checks](docs/stream-profiles.md) before retrying.
 
 ## Troubleshooting
 
@@ -62,17 +51,19 @@ The existing verified SteamVR bitrate patch remains capped at **500 Mbps**. This
 |---|---|
 | Windows warns about the app | It is unsigned. *More info → Run anyway*. |
 | The app can't reach the Frame | Check the address (`frame` on Wi-Fi, `10.35.78.1` with the dongle), that Developer Mode is on and the password is set. Your codec choice is applied when the Frame comes back. |
+| Check recovery after an SSH handshake failure | Wake the Frame and open **Check Frame** in the main window. A successful read-only check archives the failed startup record. Review the profile before restarting. If the button is absent or verification fails, keep the session files and follow the [recovery checks](docs/stream-profiles.md#recovery-evidence). |
 | H.264 is refused | The Frame's client changed in a way the app does not recognise. Default (HEVC) keeps working; look for a new version on the Releases page. |
+| Driver not recognised or override unavailable | Open **Steam Link driver limits → Driver details** and check the DLL path, build and verification result. This checks the optional bitrate override separately from codec setup. Keep the backups and receipts. If both limits already show a custom value, use the original patcher's restore option before installing a different override. |
 | After a SteamVR update H.264 or the high bitrate stops working | Install the SteamVR driver and the bitrate patch again, or choose Default (HEVC). |
 | The streaming width does not affect H.264 | Expected: H.264 is limited to 1024 px width. HEVC can be set up to 2048 px. |
 | AV1 capability query reports 10-bit unsupported | The installed NVIDIA driver/GPU does not advertise the required NVENC AV1 capability; the Main10 test will fail closed. |
 | PC-side AV1 encodes but Frame playback fails | The PC backend test does not validate the Frame's AV1 decoder or client. Keep the stock HEVC path and do not install unverified headset binaries. |
 
-Logs are in `%LOCALAPPDATA%\CodecSwapper` (tray menu → **Open logs folder**). Attach `tray.log` when you report an issue.
+Logs are in `%LOCALAPPDATA%\CodecSwapper` (**Logs → Open logs folder**). Attach `tray.log` when you report an issue.
 
 ## Learn more
 
-How it works, every setting, the benchmark, the VR panel and the build instructions are in the [technical guide](docs/technical-guide.md) and the [docs folder](docs/). The [AV1 lab guide](docs/av1-lab.md) documents the separate AV1/Main10 backend and its current boundaries.
+Start with the [stream profile guide](docs/stream-profiles.md). The [technical guide](docs/technical-guide.md) covers the original app and the [AV1 lab guide](docs/av1-lab.md) describes earlier backend testing.
 
 ## Credits
 

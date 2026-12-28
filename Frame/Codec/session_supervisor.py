@@ -164,8 +164,18 @@ class Supervisor:
   """SteamVR's Automatic bandwidth is the user's choice and is left alone; the tray shows a note when it is on."""
   now=time.monotonic()
   if now-self.automatic_cache[0]>=5:
-   try:value=self.read_settings().get('driver_vrlink',{}).get('automaticBandwidth') is True
-   except (OSError,ValueError):value=self.automatic_cache[1]
+   try:
+    try:user=self.read_settings().get('driver_vrlink',{})
+    except FileNotFoundError:user={}
+    if not isinstance(user,dict):raise ValueError('Invalid Steam Link settings')
+    if 'automaticBandwidth' in user:
+     value=user['automaticBandwidth']
+    else:
+     # SteamVR omits inherited options from the user's steamvr.vrsettings.
+     defaults=self.vr.parent.parent/'drivers/vrlink/resources/settings/default.vrsettings'
+     value=json.loads(defaults.read_text(encoding='utf-8-sig'))['driver_vrlink']['automaticBandwidth']
+    if type(value) is not bool:raise ValueError('Invalid automatic bandwidth setting')
+   except (OSError,ValueError,KeyError,TypeError,AttributeError):value=self.automatic_cache[1]
    self.automatic_cache=(now,value)
   return self.automatic_cache[1]
  def log(self,text):
@@ -303,7 +313,8 @@ class Supervisor:
   except Exception:pass
  def current_refresh(self):
   rate=self.read_settings().get('steamvr',{}).get('preferredRefreshRate')
-  if type(rate) is float and rate.is_integer():rate=int(rate)
+  # SteamVR can persist 90 Hz as 90.00000762939453 after a codec switch.
+  if type(rate) is float:rate=next((hz for hz in RATES if abs(rate-hz)<.01),None)
   if type(rate) is not int or rate not in RATES:
    raise RuntimeError('The SteamVR refresh rate is not one of '+', '.join(map(str,RATES))+' Hz. Set it in SteamVR.')
   return rate
@@ -645,9 +656,10 @@ class Supervisor:
    try:
     self.start_root(self.password)
     self.authenticated=True
-    self.action('rollback')
+    if self.action('rollback')['inventory']['client_trial_active']:
+     raise RuntimeError('The temporary Frame client is still active.')
     self.closing_message='The Frame came back and its stock client was restored.'
-    return
+    return True
    except Exception:
     failed=self.root;self.root=None
     if failed is not None:
@@ -869,13 +881,18 @@ class Supervisor:
     if self.authenticated:
      try:
       if self.root is None or self.root.poll() is not None:
-       self.restore_without_frame();self.retry_frame_restore()
+       self.restore_without_frame()
+       if not self.retry_frame_restore():raise RuntimeError('The Frame was unreachable. Check the headset before restarting the stream.')
       else:self.recover(self.restart_on_close)
       self.update(active_codec='HEVC',stream_pid=self.pid)
      finally:
       if self.root and self.root.poll() is None:
-       try:self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close();self.root.wait(timeout=20)
-       except Exception:pass
+       pending=sys.exc_info()[1]
+       try:
+        self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close()
+        if self.root.wait(timeout=20)!=0:raise RuntimeError('Frame administrator session did not exit cleanly.')
+       except Exception:
+        if pending is None:raise RuntimeError('Frame administrator session did not confirm exit.') from None
     elif self.root and self.root.poll() is None:self.root.stdin.close();self.root.wait(timeout=20)
    finally:
     password=None;self.password=None
@@ -883,7 +900,9 @@ class Supervisor:
     if self.watch:self.watch.close();self.watch=None
     if self.tray:self.tray.close()
     self.stop_heartbeat.set()
-    self.update(state='closed',keep=False,message=self.closing_message or ('SteamVR\'s own codec was restored.' if self.restart_on_close or not self.authenticated
+    # Never issue a success receipt while unwinding an authentication or rollback error.
+    if sys.exc_info()[1] is None:
+     self.update(state='closed',keep=False,message=self.closing_message or ('SteamVR\'s own codec was restored.' if self.restart_on_close or not self.authenticated
      else 'The session closed after SteamVR exited; its settings were restored.'),last_result={'ok':True})
 
 def main():

@@ -1,13 +1,9 @@
 namespace CodecSwapper;
 
-/// <summary>
-/// A bitrate slider that sits inside the tray menu. It covers 200-500 Mbps (SteamVR's own slider already reaches 350),
-/// snaps to every 50 Mbps when close to one, shows the value being dragged without waiting for the mouse to be released
-/// and applies it on release.
-/// </summary>
+/// <summary>One Mbps steps, with the live value shown while dragging. Apply only on release.</summary>
 public sealed class MenuBitrateSlider : ToolStripControlHost
 {
-    public const int Minimum = 200, Maximum = 500, Snap = 50, SnapReach = 8, MenuWidth = 300;
+    public const int Minimum = TrayController.MinimumMbps, Maximum = TrayController.MaximumMbps, Snap = 50, MenuWidth = 300;
     private readonly TrackBar _slider;
     private readonly ToolStripLabel _label;
     private bool _syncing, _dragging;
@@ -15,7 +11,7 @@ public sealed class MenuBitrateSlider : ToolStripControlHost
 
     public MenuBitrateSlider(ToolStripLabel label, Func<int, Task> apply) : base(new TrackBar
     {
-        Minimum = Minimum, Maximum = Maximum, TickFrequency = Snap, SmallChange = 5, LargeChange = Snap,
+        Minimum = Minimum, Maximum = Maximum, TickFrequency = Snap, SmallChange = 1, LargeChange = 10,
         AutoSize = false, Size = new Size(MenuWidth - 12, 40), TickStyle = TickStyle.BottomRight,
     })
     {
@@ -25,22 +21,14 @@ public sealed class MenuBitrateSlider : ToolStripControlHost
         _slider.ValueChanged += (_, _) =>
         {
             if (_syncing) return;
-            var snapped = Snapped(_slider.Value);
-            if (snapped != _slider.Value) { _syncing = true; try { _slider.Value = snapped; } finally { _syncing = false; } }
-            _label.Text = Caption(snapped);
+            _label.Text = Caption(_slider.Value);
         };
         _slider.MouseDown += (_, _) => _dragging = true;
         _slider.MouseUp += async (_, _) => { _dragging = false; _holdUntil = DateTime.UtcNow.AddSeconds(3); await apply(_slider.Value); };
         _slider.KeyUp += async (_, _) => { _holdUntil = DateTime.UtcNow.AddSeconds(3); await apply(_slider.Value); };
     }
 
-    /// <summary>Rounds to 5 Mbps and pulls values within a few Mbps of a multiple of 50 onto it.</summary>
-    public static int Snapped(int mbps)
-    {
-        var value = Math.Clamp((int)Math.Round(mbps / 5.0) * 5, Minimum, Maximum);
-        var nearest = (int)Math.Round(value / (double)Snap) * Snap;
-        return Math.Abs(value - nearest) <= SnapReach && nearest is >= Minimum and <= Maximum ? nearest : value;
-    }
+    public static int Snapped(int mbps) => Math.Clamp(mbps, Minimum, Maximum);
 
     private static string Caption(int mbps) => $"Bitrate: {mbps} Mbps";
 

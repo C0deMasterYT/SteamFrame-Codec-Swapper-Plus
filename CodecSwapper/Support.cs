@@ -26,7 +26,7 @@ public static class StartupRegistration
         using var key = Registry.CurrentUser.CreateSubKey(KeyPath);
         if (!enabled) { key.DeleteValue(ValueName, false); return; }
         var path = Environment.ProcessPath ?? throw new InvalidOperationException("The app path is unknown.");
-        key.SetValue(ValueName, $"\"{path}\"");
+        key.SetValue(ValueName, $"\"{path}\" --autostart");
     }
 }
 
@@ -45,7 +45,7 @@ public static class Elevation
     public static bool RestartElevated()
     {
         var path = Environment.ProcessPath ?? throw new InvalidOperationException("The app path is unknown.");
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas" }); return true; }
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas", Arguments = "--wait-for-exit" }); return true; }
         catch (System.ComponentModel.Win32Exception) { return false; }
     }
 }

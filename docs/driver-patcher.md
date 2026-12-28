@@ -1,43 +1,24 @@
 # Driver patcher
 
-The stock Steam Link VR driver caps the video bitrate at **232 Mbps** when a wireless
-adapter is present and **350 Mbps** otherwise. The **Patches & Recovery** page raises both
-ceilings to **500 Mbps** and selects **HEVC level 6.2**, which higher bitrates require.
-
-It does not add filler data or guarantee that every scene reaches that bitrate.
+The supported Steam Link driver layouts have two bitrate ceilings, 232 Mbps with the wireless adapter and 350 Mbps otherwise. The tray offers 500 Mbps and 1,000 Mbps overrides. Full plans also select HEVC level 6.2. On a limits-only plan, the existing HEVC level stays unchanged. The 1,000 Mbps option reuses a validated 500 Mbps plan, requires both expected rate entries and changes only those two values in that plan. The app reproduces the plan from the verified original when it checks the installation.
 
 ## Using it
 
-On first launch, **Set up higher bitrate streaming** inspects the installed driver
-and walks through installation. Choosing **Install 500 Mbps override** saves and
-verifies the backup, closes SteamVR, applies and verifies the patch, then restarts
-SteamVR if it was running. A running game may close. **Set up later** makes no
-driver changes. Reopen the walkthrough under **Patches & Recovery**.
+1. Close SteamVR. Installation and restore check for vrserver.exe before replacing the file.
+2. Open **Steam Link driver limits** in the tray. Check compatibility and the current limit.
+3. Choose the 500 Mbps or 1,000 Mbps option. The higher ceiling requires explicit confirmation. An existing verified 500 Mbps override is restored before the upgrade.
+4. To undo the override, close SteamVR and choose **Restore original driver**. Recheck the driver after SteamVR updates.
 
-An **Already installed** result means the file hash and patch bytes match an
-existing override. Opening the app or selecting a preset does not patch it, but
-applying a preset can install its required override, including in earlier app
-versions. The app does not infer installation from a preset's requested settings.
-Unsupported, unreadable or missing files are never shown as a verified patch.
-
-For manual installation or restore:
-
-1. **Close SteamVR.** Install and restore refuse to run while `vrserver.exe` is running,
-   and the check is repeated immediately before the file is replaced.
-2. Click **Driver file and verification → Check driver** to see whether the installed driver is compatible, already
-   patched, or unsupported.
-3. Click **Install 500 Mbps override**, or **Restore original driver** to undo it.
-
-SteamVR updates can replace the patched driver. Inspect again after updating.
+The 1,000 Mbps installer also attempts to extend the built-in Steam Link slider. **Restore Steam Link slider** reverses only the slider change. Selecting Auto alone never installs the higher ceiling. Manual stays at 25–500 Mbps. See the [profile guide](stream-profiles.md) for encoder limits.
 
 ## What changes
 
-Six small byte changes:
+A full plan has six changes. A limits-only plan uses just the first two.
 
 | Change | Purpose |
 | --- | --- |
-| Wireless-adapter-present cap | 232 → 500 Mbps |
-| General cap | 350 → 500 Mbps |
+| Wireless-adapter-present cap | 232 → 500 or 1,000 Mbps |
+| General cap | 350 → 500 or 1,000 Mbps |
 | HEVC reconfiguration default level | Level 6.2 |
 | Preset level stub in unused executable padding | Applies level 6.2 to the encoder preset |
 | Preset copy call | Routes the preset through that stub |
@@ -117,5 +98,5 @@ disabled; Steam's file verification can recover Valve's driver instead.
 
 ## Bandwidth reality check
 
-500 Mbps is a software ceiling, not proven link capacity. One measured USB 2 connection carried
+A software ceiling gives no guarantee of sustained link capacity. One measured USB 2 connection carried
 about 318–325 Mbps of UDP payload. Real headroom depends on transport overhead, the link and the scene.

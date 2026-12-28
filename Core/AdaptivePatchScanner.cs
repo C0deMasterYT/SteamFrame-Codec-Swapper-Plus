@@ -52,16 +52,15 @@ public static class AdaptivePatchScanner
         catch (InvalidDataException full)
         {
             PatchManifest caps;
-            try { caps = DiscoverCapsOnly(source); }
+            try { caps = DiscoverCapsOnly(source, full.Message); }
             catch (InvalidDataException) { throw full; }
-            Note($"Bitrate patch: this driver's HEVC level code is not recognised, so only the bitrate caps can be patched. {full.Message}");
             return caps;
         }
     }
 
     /// <summary>Raises only the two bitrate ceilings. The code that loads them must be recognised and the constants must have their exact values; the
     /// HEVC level is left as the driver has it.</summary>
-    internal static PatchManifest DiscoverCapsOnly(byte[] source)
+    internal static PatchManifest DiscoverCapsOnly(byte[] source, string? fullScanError = null)
     {
         var pe = new Image(source);
         var cap = pe.Unique("Bitrate cap selector", CapsShape, StableCaps);
@@ -77,7 +76,10 @@ public static class AdaptivePatchScanner
             Segment(source, wireless, Convert.FromHexString("0000fa43"), "Wireless-adapter-present bitrate cap"),
             Segment(source, general, Convert.FromHexString("0000fa43"), "General bitrate cap")
         };
-        return Manifest(source, changes, 0);
+        var plan = Manifest(source, changes, 0);
+        if (fullScanError != null)
+            Note($"Only the bitrate limits were verified. HEVC level unchanged. {fullScanError}");
+        return plan;
     }
 
     // These loads are the general and wireless-adapter-present ceiling selectors; returns the file offsets of the two constants.
@@ -87,8 +89,17 @@ public static class AdaptivePatchScanner
         var wirelessRva = pe.Relative(cap + 42, cap + 46);
         var general = pe.ReadOnlyData(generalRva, 4);
         var wireless = pe.ReadOnlyData(wirelessRva, 4);
-        Require(generalRva == wirelessRva + 4 && source.AsSpan(general, 4).SequenceEqual(Convert.FromHexString("0000af43")) &&
-            source.AsSpan(wireless, 4).SequenceEqual(Convert.FromHexString("00006843")), "Bitrate cap constants or their references changed.");
+        Require(generalRva == wirelessRva + 4, "Bitrate cap constants or their references changed.");
+        if (!source.AsSpan(general, 4).SequenceEqual(Convert.FromHexString("0000af43")) ||
+            !source.AsSpan(wireless, 4).SequenceEqual(Convert.FromHexString("00006843")))
+        {
+            // A prior override is useful diagnostic evidence, never authorization to modify the file.
+            var value = BinaryPrimitives.ReadSingleLittleEndian(source.AsSpan(general, 4));
+            var adapter = BinaryPrimitives.ReadSingleLittleEndian(source.AsSpan(wireless, 4));
+            if (value == adapter && value is 500f or 1000f or 2000f)
+                throw new InvalidDataException($"Both bitrate cap constants read {value:0} Mbps. A previous override may already be installed.");
+            throw new InvalidDataException("Bitrate cap constants or their references changed.");
+        }
         return (general, wireless);
     }
 

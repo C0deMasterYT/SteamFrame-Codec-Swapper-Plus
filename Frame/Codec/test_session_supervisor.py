@@ -70,10 +70,10 @@ class RefreshRateTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    root=pathlib.Path(directory);(root/'config').mkdir()
    instance=object.__new__(service.Supervisor);instance.steam=root
-   for stored,expected in ((72,72),(72.0,72),(120,120)):
+   for stored,expected in ((72,72),(72.0,72),(90.00000762939453,90),(119.99999,120),(120,120)):
     (root/'config/steamvr.vrsettings').write_text(json.dumps({'steamvr':{'preferredRefreshRate':stored}}))
     self.assertEqual(instance.current_refresh(),expected)
-   for stored in (None,60,'72'):
+   for stored in (None,60,'72',89.5,90.2,True):
     (root/'config/steamvr.vrsettings').write_text(json.dumps({'steamvr':{'preferredRefreshRate':stored} if stored is not None else {}}))
     with self.assertRaisesRegex(RuntimeError,'refresh rate'):instance.current_refresh()
  def test_the_session_never_writes_the_refresh_rate(self):
@@ -138,6 +138,28 @@ class HostSettingsTests(unittest.TestCase):
   restarted=object.__new__(service.Supervisor);restarted.steam=self.instance.steam;restarted.directory=self.instance.directory
   restarted.host_path=self.instance.host_path;restarted.load_host_state()
   self.assertEqual(restarted.host_state['original']['targetBandwidth'],200.0)
+ def test_automatic_bandwidth_inherits_driver_default_and_respects_manual_override(self):
+  self.instance.vr=self.instance.steam/'SteamVR/bin/win64'
+  defaults=self.instance.steam/'SteamVR/drivers/vrlink/resources/settings/default.vrsettings'
+  defaults.parent.mkdir(parents=True)
+  defaults.write_text(json.dumps({'driver_vrlink':{'automaticBandwidth':True,'recommendedBandwidthMbit':200,
+                        'targetBandwidth':200,'10bit':True,'automaticStreamFormatWidth':True,'streamFormatWidth':1024}}))
+  original=defaults.read_bytes()
+  for section,expected in (({},True),({'targetBandwidth':500},True),({'automaticBandwidth':False},False)):
+   self.settings.write_text(json.dumps({'driver_vrlink':section}))
+   before=self.settings.read_bytes()
+   self.instance.automatic_cache=(-10,not expected)
+   self.assertEqual(self.instance.automatic_bandwidth(),expected)
+   self.assertEqual(self.settings.read_bytes(),before)
+   self.assertEqual(defaults.read_bytes(),original)
+  self.settings.unlink()
+  self.instance.automatic_cache=(-10,False)
+  self.assertTrue(self.instance.automatic_bandwidth())
+ def test_unreadable_settings_do_not_reset_the_cached_bandwidth_mode(self):
+  for raw in ('{','{"driver_vrlink":null}','{"driver_vrlink":{"automaticBandwidth":"false"}}'):
+   self.settings.write_text(raw)
+   self.instance.automatic_cache=(-10,True)
+   self.assertTrue(self.instance.automatic_bandwidth())
  def test_automatic_bandwidth_is_reported_not_changed(self):
   self.instance.automatic_cache=(0.0,False)
   self.assertTrue(self.instance.automatic_bandwidth())
@@ -347,9 +369,21 @@ class ExitTests(unittest.TestCase):
   self.assertEqual(start.call_count,2)
  def test_the_frame_returning_gets_its_stock_client_back(self):
   instance=self.make();instance.root=None
-  with patch.object(instance,'update'),patch.object(instance,'start_root'),patch.object(instance,'action') as action,patch.object(service.time,'sleep'):
-   instance.retry_frame_restore()
+  with patch.object(instance,'update'),patch.object(instance,'start_root'),patch.object(instance,'action',return_value={'inventory':{'client_trial_active':False}}) as action,patch.object(service.time,'sleep'):
+   self.assertTrue(instance.retry_frame_restore())
   action.assert_called_once_with('rollback');self.assertTrue(instance.authenticated)
+ def test_failed_cleanup_never_reports_a_successful_close(self):
+  for rollback_error,exit_code in ((RuntimeError('mount busy'),0),(None,1),(None,0)):
+   with self.subTest(rollback_error=rollback_error,exit_code=exit_code):
+    instance=self.make();instance.root=Mock();instance.root.poll.return_value=None
+    instance.root.wait.return_value=exit_code;instance.restore_only=True;instance.authenticated=True
+    instance.watch=None;instance.pid=0;instance.stop_heartbeat=threading.Event()
+    with patch.object(instance,'update') as update,patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),patch.object(instance,'load_host_state'),patch.object(instance,'server_pid',return_value=0),patch.object(instance,'recover',side_effect=rollback_error):
+     if rollback_error or exit_code:
+      with self.assertRaises(RuntimeError):instance.run(['test'])
+     else:instance.run(['test'])
+    success=any(call.kwargs.get('state')=='closed' for call in update.call_args_list)
+    self.assertEqual(success,rollback_error is None and exit_code==0)
  def test_no_password_means_no_retry(self):
   instance=self.make();instance.password=None
   with patch.object(instance,'start_root') as start:instance.retry_frame_restore()

@@ -10,6 +10,7 @@ public sealed partial class TrayApp
     private readonly System.Windows.Forms.Timer _hudTimer = new() { Interval = 100 };
     private StatsSample? _lastSample;
     private HudView? _sentView;
+    private ProfileView? _sentProfile;
     private string _hudNotice = "";
     private bool _hudNoticeIsError;
     private DateTime _hudNoticeUntil;
@@ -23,6 +24,7 @@ public sealed partial class TrayApp
         _hudSettings = HudSettings.Load(AppData.HudPath);
         _hud = new HudHostClient(OnHudMessage, HudLog) { Started = OnHudHelperStarted };
         WriteHevcOptions();
+        _ = ReadCapAsync();
         _statsService.Sampled += (sample, _) => _lastSample = sample;
         _steamVrSeen = OpenVrOverlayApi.IsVrServerRunning();
         _hudTimer.Tick += (_, _) => { FollowSteamVrStart(); RefreshHudWidth(); PushHudView(); };
@@ -38,7 +40,7 @@ public sealed partial class TrayApp
         var running = OpenVrOverlayApi.IsVrServerRunning();
         var started = running && !_steamVrSeen;
         _steamVrSeen = running;
-        if (!started || _hudSettings.Enabled == _hudSettings.AutoShow) return;
+        if (!started) return;
         _hudSettings.Enabled = _hudSettings.AutoShow;
         ApplyHudEnabled();
     }
@@ -53,7 +55,7 @@ public sealed partial class TrayApp
     {
         _statsService.HudActive = _hudSettings.Enabled;
         if (_hud is null) return;
-        if (_hudSettings.Enabled)
+        if (_hudSettings.Enabled || _steamVrSeen)
         {
             _hud.Start();
             PushHudSettings();
@@ -63,13 +65,16 @@ public sealed partial class TrayApp
     }
 
     /// <summary>A helper that has just (re)started knows nothing: it exits when SteamVR does and is restarted, so it is given the settings and the current view again.</summary>
-    private void OnHudHelperStarted() { PushHudSettings(); _sentView = null; }
+    private void OnHudHelperStarted() { PushHudSettings(); _sentView = null; _sentProfile = null; }
 
     private void PushHudSettings() => _hud?.Send(new() { Type = "settings", Settings = _hudSettings });
 
     private void PushHudView()
     {
         if (_hud is not { Running: true }) return;
+        var profile = ProfileView();
+        if (_sentProfile != profile) { _sentProfile = profile; _hud.Send(new() { Type = "profiles", Profile = profile }); }
+        if (!_hudSettings.Enabled) return;
         var view = ReadHudView();
         if (view == _sentView) return;
         _sentView = view;
@@ -78,6 +83,7 @@ public sealed partial class TrayApp
 
     private void OnHudMessage(HudMessage message)
     {
+        if (_exiting) return;
         switch (message.Type)
         {
             case "log": HudLog(message.Line ?? ""); break;
@@ -94,11 +100,16 @@ public sealed partial class TrayApp
                 _hudSettings.GuideDone = message.Settings.GuideDone;
                 SaveHud();
                 break;
+            case "profile-action" when message.Kind == "desktop-review":
+                if (!_busy && !_exiting) ShowProfiles();
+                break;
+            case "profile-action" when message.Kind != null: ProfileAction(message.Kind, message.Value); break;
             case "action":
                 HudLog($"HUD button: {message.Kind} h264={message.H264} mbps={message.Mbps} {message.RateControl} P{message.Preset} V{message.VbvFrames}");
                 var actions = new HudActions(this);
                 _ = message.Kind switch
                 {
+                    "profiles" => actions.OpenProfilesAsync(),
                     "codec" => actions.SetCodecAsync(message.H264),
                     "bitrate" => actions.SetBitrateAsync(message.Mbps),
                     "width" => actions.SetWidthAsync(message.Width),
@@ -127,24 +138,54 @@ public sealed partial class TrayApp
         var tray = _controller.Current;
         var status = tray.State is TrayState.Error or TrayState.Waiting ? tray.Message : "";
         return new(sample?.SteamVrRunning ?? false, sample?.Codec ?? "—", sample?.CodecVerified ?? false,
-            sample?.Mbps is { } mbps ? Math.Round(mbps) : null, sample?.Fps is { } fps ? Math.Round(fps, 1) : null, tray.TargetMbps, tray.IsArmed,
-            tray.State is TrayState.Arming or TrayState.Disarming, status, _preferences.HookRateControl, _preferences.HookPreset, _preferences.HookVbvFrames,
+            sample?.Mbps is { } mbps ? Math.Round(mbps) : null, sample?.Fps is { } fps ? Math.Round(fps, 1) : null, CurrentProfile.ManualMbps, tray.IsArmed,
+            _busy || tray.State is TrayState.Arming or TrayState.Disarming, status, CurrentProfile.RateControl, CurrentProfile.Preset, CurrentProfile.VbvFrames,
             false, "left", HudView.Pack(_statsService.Sampler.History), HudAverage(), HudEncoder(sample), HudHealth(sample), "",
-            Notice: DateTime.UtcNow < _hudNoticeUntil ? _hudNotice : "", NoticeIsError: _hudNoticeIsError, Latency: sample?.Timing?.Describe() ?? "", WidthPx: _hudWidth, MultiPass: _preferences.HookMultiPass);
+            Notice: DateTime.UtcNow < _hudNoticeUntil ? _hudNotice : "", NoticeIsError: _hudNoticeIsError, Latency: sample?.Timing?.Describe() ?? "", WidthPx: _hudWidth, MultiPass: CurrentProfile.MultiPass, Av1: _av1Status.Live, Automatic: CurrentProfile.Automatic);
     }
 
     /// <summary>The stream width is read from the settings file (or SteamVR) every couple of seconds while the HUD runs.</summary>
     private void RefreshHudWidth()
     {
-        if (_hud is not { Running: true } || Environment.TickCount64 - _hudWidthReadAt < 2000) return;
+        if ((_hud is not { Running: true } && _profileWindow is not { Visible: true }) ||
+            Environment.TickCount64 - _hudWidthReadAt < 2000) return;
         _hudWidthReadAt = Environment.TickCount64;
         _ = ReadHudWidthAsync();
     }
 
     private async Task ReadHudWidthAsync()
     {
-        try { if (await StreamWidth.ReadAsync(_paths) is int width && width > 0) _hudWidth = width; }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException) { /* shown again at the next read */ }
+        try
+        {
+            if (await StreamWidth.ReadAsync(_paths) is int width && width > 0) _hudWidth = width;
+            if (_steamVrSeen && !_busy)
+            {
+                var live = await Task.Run(() => OpenVrSettings.Read(_paths));
+                if (_busy) return;
+                _linksAllowed = live.MultipleLinks;
+                _liveAuto = live.Automatic;
+                _liveAutoUntil = Environment.TickCount64 + 4500;
+                if (_av1Status.LiveBandwidth && !_av1Status.Stale && !_av1Status.Orphaned &&
+                    Environment.TickCount64 >= _followAfter && _av1Trial.ReadStatus() is { Live: true, LiveBandwidth: true } owner &&
+                    owner.OwnerPid == _av1Status.OwnerPid && owner.OwnerCreatedEpoch == _av1Status.OwnerCreatedEpoch)
+                {
+                    var saved = _preferences.Profile(StreamCodec.Av1);
+                    var observed = saved with { Automatic = live.Automatic };
+                    if (!live.Automatic && live.Target is >= 25 and <= 500)
+                        observed = observed with { ManualMbps = (int)Math.Round(live.Target) };
+                    if (observed != saved)
+                    {
+                        _preferences.StoreProfile(StreamCodec.Av1, observed);
+                        _av1Trial.Profile = observed;
+                        await _preferences.SaveAsync(AppData.SettingsPath);
+                    }
+                }
+                if (_display) await ReadDisplayAsync();
+            }
+            else _linksAllowed = _liveAuto = null;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        { _linksAllowed = _liveAuto = null; }
     }
 
     // The same readouts as the monitor window, as one line each.
@@ -176,6 +217,7 @@ public sealed partial class TrayApp
 
     private void WriteHevcOptions()
     {
+        if (_exiting) return;
         try { HevcOptions.Write(AppData.HevcOptionsPath, _preferences); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { HudLog("Could not write hevc-options.txt: " + error.Message); }
     }
@@ -224,16 +266,39 @@ public sealed partial class TrayApp
     /// <summary>The HUD's buttons call the same operations as the tray menu.</summary>
     private sealed class HudActions(TrayApp app) : IHudActions
     {
-        public Task SetCodecAsync(bool h264) => app.RunAsync(() => (h264, app._controller.Current.IsArmed) switch
+        public Task OpenProfilesAsync()
         {
-            (true, false) => app.ArmAsync(),
-            (false, true) => app.DisarmAsync(),
-            _ => Task.CompletedTask
-        });
+            app._hud?.Send(new() { Type = "show-profiles" });
+            return Task.CompletedTask;
+        }
 
-        public Task SetBitrateAsync(int mbps) => app.RunLatestAsync(() => app.ChangeTargetAsync(mbps));
+        private Task Review(StreamCodec codec, StreamProfile profile)
+        {
+            if (app._busy) return Task.CompletedTask;
+            app.Edit(codec, profile);
+            app.PushHudView();
+            return OpenProfilesAsync();
+        }
 
-        public Task SetWidthAsync(int width) => app.RunLatestAsync(async () => { await app.ChangeWidthAsync(StreamWidth.Snapped(width)); app._hudWidth = StreamWidth.Snapped(width); });
+        public Task SetCodecAsync(bool h264)
+        {
+            var codec = h264 ? StreamCodec.H264 : StreamCodec.Hevc;
+            return Review(codec, app._preferences.Profile(codec));
+        }
+
+        public Task SetBitrateAsync(int mbps) => app.ActiveCodec == StreamCodec.Av1 || app.CurrentProfile.Automatic
+            ? Review(app.ActiveCodec, app.CurrentProfile with { ManualMbps = mbps, Automatic = false })
+            : app.RunLatestAsync(() => app.ChangeTargetAsync(mbps));
+
+        public Task SetWidthAsync(int width)
+        {
+            if (app._busy || app.ActiveCodec == StreamCodec.Av1) return Task.CompletedTask;
+            app.Edit(app.ActiveCodec, app.CurrentProfile);
+            var requested = StreamWidth.Snapped(width);
+            app.ProfileAction("width", app.ActiveCodec == StreamCodec.H264 ? Math.Min(requested, StreamWidth.H264Limit) : requested);
+            app.PushHudView();
+            return OpenProfilesAsync();
+        }
 
         public Task ResetCountersAsync() { app._healthReader?.ResetCounters(); return Task.CompletedTask; }
 
@@ -242,33 +307,14 @@ public sealed partial class TrayApp
         {
             app._hudSettings.Enabled = false;
             app.ApplyHudEnabled();
-            app._icon.BalloonTipTitle = "VR HUD hidden";
-            app._icon.BalloonTipText = (app._hudSettings.AutoShow ? "It comes back when SteamVR starts again, or now from" : "Show it again from") + " the tray menu: VR HUD > Show HUD on a controller.";
-            app._icon.BalloonTipIcon = ToolTipIcon.Info;
-            app._icon.ShowBalloonTip(6000);
+            app.Balloon("VR HUD hidden", "Show it again from VR HUD in Codec Swapper or the dashboard.", ToolTipIcon.Info);
             return Task.CompletedTask;
         }
 
-        public Task SetMultiPassAsync(int mode) => ApplyEncoderAsync(() => app._preferences.HookMultiPass = Math.Clamp(mode, 0, 2));
+        public Task SetMultiPassAsync(int mode) =>
+            Review(app.ActiveCodec, app.CurrentProfile with { MultiPass = Math.Clamp(mode, 0, 2) });
 
-        public Task SetEncoderAsync(string rateControl, int preset, int vbvFrames) => ApplyEncoderAsync(() =>
-        {
-            app._preferences.HookRateControl = rateControl;
-            app._preferences.HookPreset = preset;
-            app._preferences.HookVbvFrames = vbvFrames;
-        });
-
-        // The choice is recorded at once, so quick changes to different options all count; one apply (the latest) follows the running action.
-        private Task ApplyEncoderAsync(Action change)
-        {
-            if (app.WarnWithoutDriver()) return Task.CompletedTask;
-            change();
-            return app.RunLatestAsync(async () =>
-        {
-            await app.SaveEncoderOptionsAsync();
-            try { if (!await app._controller.ApplyEncoderOptionsAsync()) HudLog("Encoder options saved; there is no live session to apply them to."); }
-            catch (Exception error) when (error is not OperationCanceledException) { HudLog("Encoder options not applied live: " + error.Message); }
-            });
-        }
+        public Task SetEncoderAsync(string rateControl, int preset, int vbvFrames) =>
+            Review(app.ActiveCodec, app.CurrentProfile with { RateControl = rateControl, Preset = preset, VbvFrames = vbvFrames });
     }
 }

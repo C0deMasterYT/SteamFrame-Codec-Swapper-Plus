@@ -33,6 +33,7 @@ public sealed class DriverDiagnosticsTests
         var status = await patcher.InspectAsync(path, token);
         Assert.Contains("25839986 (beta)", status.InstalledVersion);
         Assert.Equal(BitratePatchState.Unsupported, status.State);
+        Assert.Contains("Unsupported or modified", status.LimitStatus);
         Assert.False(status.CanApply);
         Assert.Contains("Update this app", status.Message);
         Assert.Contains("copy driver details", status.Message);
@@ -61,12 +62,35 @@ public sealed class DriverDiagnosticsTests
         using var fixture = new DriverTestDirectory();
         var path = Path.Combine(fixture.Root, "driver_vrlink.dll");
         var patcher = new BitratePatcher(PatchManifest.LoadSupported(), () => false);
-        Assert.Equal(BitratePatchState.Missing, (await patcher.InspectAsync(path, token)).State);
+        var missing = await patcher.InspectAsync(path, token);
+        Assert.Equal(BitratePatchState.Missing, missing.State);
+        Assert.Contains("not found", missing.LimitStatus);
+        Assert.Contains(path, missing.Details);
+        Assert.False(missing.CanApply);
         await File.WriteAllBytesAsync(path, [1], token);
         var status = await patcher.InspectAsync(path, token);
         Assert.Equal(BitratePatchState.Unavailable, status.State);
+        Assert.Contains("check failed", status.LimitStatus);
+        Assert.False(status.CanApply);
+        Assert.False(status.CanRestore);
         Assert.Contains("outside the supported bounds", status.Details);
         Assert.DoesNotContain("newer SteamVR", status.Message);
+    }
+
+    [Fact]
+    public void Tray_reports_the_actual_ceiling_and_flags_recovery_problems()
+    {
+        var installed = new BitratePatchStatus("a.dll", "a.bak", BitratePatchState.Patched,
+            BitrateBackupState.VerifiedOriginal, null, null, false, "") { InstalledCapMbps = 1000 };
+        Assert.Contains(1000.ToString("N0"), installed.LimitStatus);
+        Assert.DoesNotContain("500", installed.LimitStatus);
+        var missing = installed with { BackupState = BitrateBackupState.Missing };
+        Assert.Contains("backup missing", missing.LimitStatus);
+        Assert.False(missing.CanRestore);
+        var mismatch = installed with { BackupState = BitrateBackupState.Mismatch };
+        Assert.Contains("mismatch", mismatch.LimitStatus);
+        Assert.False(mismatch.CanRestore);
+        Assert.False(mismatch.CanApply);
     }
 
     private static string Manifest(string build, string installed, string requested = "beta") => $$"""

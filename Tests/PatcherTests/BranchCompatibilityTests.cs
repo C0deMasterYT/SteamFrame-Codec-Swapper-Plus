@@ -5,6 +5,72 @@ namespace SteamFrame.Tests;
 
 public sealed class BranchCompatibilityTests
 {
+    [Fact]
+    public void Auto_changes_only_verified_caps_and_preserves_the_original()
+    {
+        var original = new byte[4096];
+        var changes = new[] { 232f, 350f }.Select((rate, i) =>
+        {
+            BitConverter.GetBytes(rate).CopyTo(original, 4 * i);
+            return new PatchSegment { FileOffset = 4 * i, OriginalHex = Convert.ToHexString(BitConverter.GetBytes(rate)), PatchedHex = "0000fa43" };
+        }).ToArray();
+        var legacy = (byte[])original.Clone();
+        foreach (var delta in changes) delta.PatchedBytes.CopyTo(legacy, delta.FileOffset);
+        var plan = new PatchManifest { SchemaVersion = 1, FileLength = original.Length, OriginalSha256 = Hash(original),
+            PatchedSha256 = Hash(legacy), Changes = changes, CapMbps = 500, HevcLevel = 0 };
+        var auto = BitratePatcher.WithAutoCeiling(original, plan);
+        Assert.Equal(1000, auto.CapMbps);
+        Assert.All(auto.Changes, x => Assert.Equal(1000f, BitConverter.ToSingle(x.PatchedBytes)));
+        Assert.Equal(Hash(original), auto.OriginalSha256);
+        Assert.Equal(232f, BitConverter.ToSingle(original));
+        original[999]++;
+        Assert.Throws<InvalidDataException>(() => BitratePatcher.WithAutoCeiling(original, plan));
+    }
+
+    [Fact]
+    public async Task Local_driver_can_upgrade_restore_and_downgrade_without_touching_the_source()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = Environment.GetEnvironmentVariable("SLVR_PATCHER_LOCAL_FIXTURE");
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+            Assert.Skip("Set SLVR_PATCHER_LOCAL_FIXTURE to an original supported driver for a local round trip.");
+        var original = await File.ReadAllBytesAsync(source!, ct);
+        var root = Directory.CreateTempSubdirectory("codec-ceiling-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "driver_vrlink.dll");
+            await File.WriteAllBytesAsync(path, original, ct);
+            var patcher = new BitratePatcher(PatchManifest.LoadSupported(), () => false);
+            // A previous external override has no verifiable receipt. Report the values
+            // without authorizing another install or guessing at an original backup.
+            var modified = (byte[])original.Clone();
+            var limits = AdaptivePatchScanner.DiscoverCapsOnly(original);
+            foreach (var limit in limits.Changes)
+                BitConverter.GetBytes(2000f).CopyTo(modified, limit.FileOffset);
+            var other = Path.Combine(root.FullName, "external.dll");
+            await File.WriteAllBytesAsync(other, modified, ct);
+            var unknown = await patcher.InspectAsync(other, ct);
+            Assert.Contains("2000 Mbps", unknown.VerificationError);
+            Assert.False(unknown.CanApply);
+            Assert.False(unknown.CanRestore);
+            Assert.Null(unknown.InstalledCapMbps);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => patcher.ApplyAutoAsync(other, ct));
+            Assert.Equal(modified, await File.ReadAllBytesAsync(other, ct));
+            foreach (int ceiling in new[] { 500, 1000, 500 })
+            {
+                var applied = ceiling == 500 ? await patcher.ApplyAsync(path, ct) : await patcher.ApplyAutoAsync(path, ct);
+                Assert.Equal(ceiling, applied.InstalledCapMbps);
+                // Simulate a malformed receipt left behind by a different build.
+                var stale = path + ".steam-frame-bitrate-unrelated.bak.patch.json";
+                await File.WriteAllTextAsync(stale, "{}", ct);
+                Assert.True((await patcher.InspectAsync(path, ct)).CanRestore);
+                Assert.False((await patcher.RestoreAsync(path, ct)).IsPatched);
+                Assert.Equal(original, await File.ReadAllBytesAsync(path, ct));
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
     // Set SLVR_PATCHER_EMBEDDED_FIXTURE to an unpatched driver_vrlink.dll of build 26389675 (SHA-256 f3d287ef...).
     [Fact]
     public async Task The_recompiled_beta_layout_is_discovered_and_round_trips()
@@ -26,6 +92,11 @@ public sealed class BranchCompatibilityTests
             var status = await patcher.ApplyAsync(path, token);
             Assert.Equal(plan.PatchedSha256, status.Sha256);
             await patcher.RestoreAsync(path, token);
+            Assert.Equal(original, await File.ReadAllBytesAsync(path, token));
+            var high = await patcher.ApplyAutoAsync(path, token);
+            Assert.Equal(1000, high.InstalledCapMbps);
+            Assert.True((await patcher.InspectAsync(path, token)).CanRestore);
+            Assert.False((await patcher.RestoreAsync(path, token)).IsPatched);
             Assert.Equal(original, await File.ReadAllBytesAsync(path, token));
         }
         finally { Directory.Delete(root, true); }

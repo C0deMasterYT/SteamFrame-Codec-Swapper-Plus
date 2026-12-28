@@ -37,7 +37,7 @@ public sealed class TrayController
     private readonly Func<Task> _save;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _wasLive;
-    public const string DriverNeeded = "H.264 needs the SteamVR driver, which is not installed (or not this version). Install it from the tray menu: SteamVR driver, with SteamVR closed.";
+    public const string DriverNeeded = "H.264 needs the SteamVR driver, which is not installed (or not this version). Install it from the desktop menu: Drivers > SteamVR driver, with SteamVR closed.";
     private readonly Func<bool>? _driverInstalled;
     private int? _lastSteamVr;
     private DateTime _ownWriteUntil;
@@ -104,7 +104,7 @@ public sealed class TrayController
             {
                 // Default (HEVC), with or without a session: the driver's hook sits in SteamVR and reads the saved options when SteamVR's own
                 // encoder is reconfigured, which a bitrate refresh makes it do without a restart.
-                if (_live is null || !_live.SteamVrRunning) return false;
+                if (_live is null || !_live.SteamVrRunning || _preferences.AutomaticBandwidth) return false;
                 var current = await _live.ReadTargetAsync();
                 await _live.ApplyAsync(current is double known && known >= MinimumMbps ? (int)Math.Round(known) : TargetMbps);
                 return true;
@@ -166,7 +166,7 @@ public sealed class TrayController
     /// </summary>
     private async Task FollowSteamVrAsync(CodecServiceStatus status, CancellationToken cancellationToken)
     {
-        if (_live is null || DateTime.UtcNow < _ownWriteUntil) return;
+        if (_preferences.AutomaticBandwidth || _live is null || DateTime.UtcNow < _ownWriteUntil) return;
         double? read;
         try { read = await _live.ReadTargetAsync(); }
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException) { return; }
@@ -314,7 +314,7 @@ public sealed class TrayController
             var steamVrRunning = _live?.SteamVrRunning ?? false;
             var alreadyApplied = status.Live && status.Keep && status.ActiveCodec == "H.264" && status.TargetMbps == request.TargetMbps && status.State is "ready" or "waiting";
             Publish(new(TrayState.Arming, "Switching to H.264…", TargetMbps));
-            await EnsureBitratePatchAsync(request.TargetMbps, confirmPatch, required: false);
+            if (!_preferences.AutomaticBandwidth) await EnsureBitratePatchAsync(request.TargetMbps, confirmPatch, required: false);
             var progress = new Progress<CodecServiceStatus>(s => Publish(Map(s)));
             CodecServiceStatus result;
             if (alreadyApplied) result = status;
@@ -405,7 +405,7 @@ public sealed class TrayController
     private async Task SyncKeptSessionAsync(CodecServiceStatus status, IProgress<CodecServiceStatus> progress, CancellationToken cancellationToken)
     {
         if (!status.RateLive) return;
-        try { if (status.TargetMbps != TargetMbps) await _codec.SetRateAsync(TargetMbps, progress, cancellationToken); }
+        try { if (!_preferences.AutomaticBandwidth && status.TargetMbps != TargetMbps) await _codec.SetRateAsync(TargetMbps, progress, cancellationToken); }
         catch (Exception error) when (error is not OperationCanceledException) { /* the flip goes ahead with the session's own value */ }
         var differs = status.RateControl != _preferences.HookRateControl || status.Preset != _preferences.HookPreset || status.VbvFrames != _preferences.HookVbvFrames;
         if (status.RateControl.Length == 0 || !differs) return;
@@ -450,7 +450,7 @@ public sealed class TrayController
     }
 
     /// <summary>True when the supervisor's saved record says it changed SteamVR's streaming settings and did not put them back.</summary>
-    private bool HostSettingsPending()
+    internal bool HostSettingsPending(bool strict = false)
     {
         try
         {
@@ -459,7 +459,7 @@ public sealed class TrayController
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             return document.RootElement.TryGetProperty("applied", out var applied) && applied.ValueKind == JsonValueKind.Object && applied.EnumerateObject().Any();
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return false; }
+        catch (Exception error) when (!strict && error is (IOException or JsonException or UnauthorizedAccessException)) { return false; }
     }
 
     private TraySnapshot Map(CodecServiceStatus status)

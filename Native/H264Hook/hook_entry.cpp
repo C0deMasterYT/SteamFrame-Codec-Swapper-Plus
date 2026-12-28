@@ -228,6 +228,11 @@ extern "C" __declspec(dllexport) DWORD WINAPI HookStreamWidth(void* argument){
 namespace {
 struct Provider{
  virtual int Init(void* context){
+  // A supervised AV1 stream owns this SteamVR process. Keep the resident
+  // H.264 provider idle until the stock restart, including its width override.
+  if(HANDLE av1=OpenEventW(SYNCHRONIZE,FALSE,L"Local\\CodecSwapper.Stock72.AV1")){
+   CloseHandle(av1);driver_note("AV1 session reserved, leaving encoder and width untouched");return 0;
+  }
   read_h264_limit();
   HookSetOversizeHandler(clamp_width);
   if(context){
@@ -245,7 +250,7 @@ struct Provider{
   char note[96];snprintf(note,sizeof(note),"driver Init: hook %s (code %lu), starting as stock HEVC",code?"not installed":"installed",code);driver_note(note);
   return 0; // never fail SteamVR's start over this
  }
- virtual void Cleanup(){restore_width();driver_note("driver Cleanup");}
+ virtual void Cleanup(){if(settings)restore_width();driver_note("driver Cleanup");}
  virtual const char* const* GetInterfaceVersions(){static const char* const none[]={nullptr};return none;}
  virtual void RunFrame(){}
  virtual bool ShouldBlockStandbyMode(){return false;}

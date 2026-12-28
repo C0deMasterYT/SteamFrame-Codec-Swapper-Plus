@@ -100,6 +100,29 @@ public sealed unsafe class OpenVrOverlayApi(string steamVrRoot, Action<string>? 
     private long _checkedAt;
     private bool _running = true;
 
+    // IVROverlay_028, Native/vendor/openvr.h. Never call these slots on a different interface.
+    private const int CreateDashboardSlot = 67, IsActiveTabSlot = 69, ShowDashboardSlot = 72;
+    private static readonly byte[] DashboardKey = Encoding.UTF8.GetBytes("steamframe.codecswapper.settings\0");
+
+    public (ulong Main, ulong Thumbnail) CreateSettingsTab()
+    {
+        ulong main = 0, thumbnail = 0;
+        fixed (byte* key = DashboardKey)
+        fixed (byte* name = "Codec Swapper\0"u8)
+        {
+            var error = ((delegate* unmanaged<nint, byte*, byte*, ulong*, ulong*, int>)Slot(_overlay, CreateDashboardSlot))
+                (_overlay, key, name, &main, &thumbnail);
+            return error == 0 ? (main, thumbnail) : (0UL, 0UL);
+        }
+    }
+    public bool IsSettingsTabActive(ulong handle) =>
+        ((delegate* unmanaged<nint, ulong, byte>)Slot(_overlay, IsActiveTabSlot))(_overlay, handle) != 0;
+    public void ShowSettingsTab()
+    {
+        fixed (byte* key = DashboardKey)
+            ((delegate* unmanaged<nint, byte*, void>)Slot(_overlay, ShowDashboardSlot))(_overlay, key);
+    }
+
     public ulong CreateOverlay(string key, string name)
     {
         ulong handle = 0;

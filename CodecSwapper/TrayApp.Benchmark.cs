@@ -18,10 +18,18 @@ public sealed partial class TrayApp
         try { patched = (await _patch.InspectAsync()).IsPatched; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
         var form = _benchmarkForm = new BenchmarkForm(patched);
-        form.StartRequested += settings => _benchmarkTask = RunAsync(() => BenchmarkAsync(form, settings));
-        form.SweepRequested += (settings, useScene) => _benchmarkTask = RunAsync(() => EncoderSweepAsync(form, settings, useScene));
+        bool Allowed()
+        {
+            var status = _av1Trial.ReadStatus();
+            if (!status.Live && !status.Stale && !status.Orphaned && !_preferences.AutomaticBandwidth) return true;
+            Balloon("Benchmark unavailable", "Use manual bandwidth with HEVC or H.264 before benchmarking.", ToolTipIcon.Warning);
+            return false;
+        }
+        form.StartRequested += settings => { if (Allowed()) _benchmarkTask = RunAsync(() => BenchmarkAsync(form, settings)); };
+        form.SweepRequested += (settings, useScene) => { if (Allowed()) _benchmarkTask = RunAsync(() => EncoderSweepAsync(form, settings, useScene)); };
         form.ApplyRequested += choice => _ = RunAsync(async () =>
         {
+            if (!Allowed()) return;
             try { await ApplyEncoderChoiceAsync(choice, CancellationToken.None); Balloon("Encoder settings", "Applied: " + choice.Describe(), ToolTipIcon.Info); form.ShowApplyResult(choice, true, choice.Describe()); }
             catch (Exception error) when (error is IOException or InvalidOperationException) { Balloon("Encoder settings", "Not applied: " + error.Message, ToolTipIcon.Warning); form.ShowApplyResult(choice, false, error.Message); }
         });
