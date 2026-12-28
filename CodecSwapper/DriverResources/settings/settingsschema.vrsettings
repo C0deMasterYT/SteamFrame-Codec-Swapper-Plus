@@ -1,0 +1,123 @@
+[
+  {
+    "title": "#{steamframe}Title",
+    "show_without_hmd": true,
+    "values": [
+      {
+        "name": "/settings/driver_steamframe/useAv1",
+        "label": "#{steamframe}useAv1",
+        "control": "toggle",
+        "off_label": "#{steamframe}useAv1_off",
+        "on_label": "#{steamframe}useAv1_on"
+      },
+      {
+        "name": "/settings/driver_steamframe/baseH264",
+        "label": "#{steamframe}baseH264",
+        "control": "toggle",
+        "off_label": "#{steamframe}baseH264_off",
+        "on_label": "#{steamframe}baseH264_on",
+        "requires": {
+          "/settings/driver_steamframe/useAv1": false
+        }
+      },
+      {
+        "name": "/settings/driver_steamframe/tenBit",
+        "label": "#{steamframe}tenBit",
+        "control": "toggle",
+        "off_label": "#{steamframe}tenBit_off",
+        "on_label": "#{steamframe}tenBit_on",
+        "requires": {
+          "/settings/driver_steamframe/useAv1": true
+        }
+      },
+      {
+        "name": "/settings/driver_steamframe/gopSeconds",
+        "label": "#{steamframe}gopSeconds",
+        "control": "slider",
+        "type": "float",
+        "min": 1,
+        "max": 3,
+        "decimals": 0,
+        "requires": {
+          "/settings/driver_steamframe/useAv1": true
+        }
+      },
+      {
+        "name": "/settings/driver_steamframe/cbr",
+        "label": "#{steamframe}cbr",
+        "control": "toggle",
+        "off_label": "#{steamframe}cbr_off",
+        "on_label": "#{steamframe}cbr_on"
+      },
+      {
+        "name": "/settings/driver_steamframe/preset",
+        "label": "#{steamframe}preset",
+        "control": "slider",
+        "type": "float",
+        "min": 1,
+        "max": 7,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_steamframe/vbvFrames",
+        "label": "#{steamframe}vbvFrames",
+        "control": "slider",
+        "type": "float",
+        "min": 1,
+        "max": 16,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_steamframe/multipass",
+        "label": "#{steamframe}multipass",
+        "control": "slider",
+        "type": "float",
+        "min": 0,
+        "max": 2,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_steamframe/review",
+        "label": "#{steamframe}review",
+        "control": "toggle",
+        "off_label": "#{steamframe}review_off",
+        "on_label": "#{steamframe}review_on"
+      },
+      {
+        "name": "/settings/driver_steamframe/hud",
+        "label": "#{steamframe}hud",
+        "control": "toggle",
+        "on_label": "#{steamframe}On",
+        "off_label": "#{steamframe}Off"
+      },
+      {
+        "name": "/settings/driver_steamframe/right",
+        "label": "#{steamframe}right",
+        "control": "toggle",
+        "off_label": "#{steamframe}right_off",
+        "on_label": "#{steamframe}right_on"
+      },
+      {
+        "name": "/settings/driver_steamframe/autoShow",
+        "label": "#{steamframe}autoShow",
+        "control": "toggle",
+        "on_label": "#{steamframe}On",
+        "off_label": "#{steamframe}Off"
+      },
+      {
+        "name": "/settings/driver_steamframe/record",
+        "label": "#{steamframe}record",
+        "control": "toggle",
+        "on_label": "#{steamframe}On",
+        "off_label": "#{steamframe}Off"
+      },
+      {
+        "name": "/settings/driver_steamframe/reset",
+        "label": "#{steamframe}reset",
+        "control": "toggle",
+        "off_label": "#{steamframe}reset_off",
+        "on_label": "#{steamframe}reset_on"
+      }
+    ]
+  }
+]

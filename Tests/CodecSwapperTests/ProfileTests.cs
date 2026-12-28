@@ -12,6 +12,33 @@ public sealed class ProfileTests
     }
 
     [Fact]
+    public void Native_settings_only_stage_changed_fields_for_the_selected_profile()
+    {
+        var prefs = new FramePreferences();
+        prefs.StoreProfile(StreamCodec.Av1, new(419, true, true, "cbr", 3, 4, 2, 10, 1));
+        var view = View(StreamCodec.Hevc);
+        var native = SteamVrPanel.Values(view, new HudSettings(), false);
+        Assert.DoesNotContain("automaticBandwidth", native.Keys);
+        Assert.DoesNotContain("targetBandwidth", native.Keys);
+        Assert.DoesNotContain("allowMultipleLinks", native.Keys);
+        Assert.False(SteamVrPanel.IsEdit(0, null, 1));
+        Assert.False(SteamVrPanel.IsEdit(1, 0, 0));
+        Assert.True(SteamVrPanel.IsEdit(0, 0, 1));
+        var result = SteamVrPanel.Merge(view, prefs, new Dictionary<string, int>
+            { ["useAv1"] = 1, ["preset"] = 6, ["gopSeconds"] = 3 });
+        Assert.Equal(StreamCodec.Av1, result.Codec);
+        Assert.Equal(new StreamProfile(419, true, true, "cbr", 6, 4, 2, 10, 3), result.Profile);
+        Assert.Equal(3, prefs.Profile(StreamCodec.Av1).Preset);
+        var edited = view with { Profile = result.Profile, Selected = result.Codec, Saved = prefs.Profile(result.Codec) };
+        Assert.Equal("Restart SteamVR", edited.ActionLabel);
+        var revert = SteamVrPanel.Merge(edited, prefs, new Dictionary<string, int> { ["useAv1"] = 0 });
+        Assert.Equal(StreamCodec.Hevc, revert.Codec);
+        Assert.Equal(view.Profile, revert.Profile);
+        var bad = SteamVrPanel.Merge(view, prefs, new Dictionary<string, int> { ["preset"] = 9 });
+        Assert.Equal(view.Profile, bad.Profile);
+    }
+
+    [Fact]
     public void Auto_never_writes_a_manual_or_recommended_rate()
     {
         var profile = new StreamProfile(327, Automatic: true);

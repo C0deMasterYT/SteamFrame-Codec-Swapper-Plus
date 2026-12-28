@@ -64,8 +64,46 @@ def _parse(raw):
     return masked, parsed, slider
 
 
+_WILDCARD = {"name": "/settings/driver_vrlink/*", "type": "wildcard"}
+_SLIDER = {"name": TARGET, "control": "slider", "type": "float",
+           "label": "#{vrlink}Setting_targetBandwidth", "min": 25, "max": 500, "decimals": 0,
+           "detent": "/driver_vrlink/network_tested_bandwidth", "requires": {AUTO: False}}
+_INSERT = json.dumps(_SLIDER, separators=(',', ':')).encode('ascii') + b','
+
+
+def _wildcard_plan(raw, restore):
+    """Preserve the dynamic list. Only the known single-page layout may receive an explicit binding."""
+    if b'"wildcard"' not in raw:
+        return None
+    data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique)
+    original = [{"title": "#{vrlink}Settings_Title", "values": [_WILDCARD]}]
+    expanded = [{"title": "#{vrlink}Settings_Title", "values": [_SLIDER, _WILDCARD]}]
+    if data not in (original, expanded):
+        raise ValueError('Unrecognized wildcard settings layout. No slider change made.')
+    if (data == original) == restore:
+        return raw
+    openings = list(re.finditer(rb'"values"\s*:\s*\[', raw))
+    if len(openings) != 1:
+        raise ValueError('Cannot isolate the single Steam Link page.')
+    pos = openings[0].end()
+    if restore:
+        if not raw.startswith(_INSERT, pos):
+            raise ValueError('The explicit slider has changed. Leaving the Steam Link page alone.')
+        result = raw[:pos] + raw[pos + len(_INSERT):]
+    else:
+        result = raw[:pos] + _INSERT + raw[pos:]
+    if json.loads(result.decode('utf-8-sig'), object_pairs_hook=_unique) != (original if restore else expanded):
+        raise ValueError('Unable to verify the Steam Link page.')
+    return result
+
+
 def plan(raw, restore=False):
     """Return the desired file, or the same bytes if already at the requested value."""
+    if len(raw) > MAX_SIZE:
+        raise ValueError('Unexpected Steam Link schema size.')
+    dynamic = _wildcard_plan(raw, restore)
+    if dynamic is not None:
+        return dynamic
     masked, expected, slider = _parse(raw)
     desired = 350 if restore else 500
     if slider['max'] == desired:
@@ -114,12 +152,29 @@ def _write_new(path, data):
         os.fsync(file.fileno())
 
 
-def change(root, restore, stopped=_stopped):
-    stopped()
+def _schema_path(root):
     root = Path(root).resolve(strict=True)
     schema = root / SCHEMA
     if schema.resolve(strict=True) != schema:
         raise ValueError('Unexpected redirect in the SteamVR settings path.')
+    return schema
+
+
+def check(root):
+    raw = _read(_schema_path(root))
+    after = plan(raw)
+    if after == raw:
+        return 'The Steam Link target slider already reaches 500 Mbps.'
+    if plan(after, restore=True) != raw:
+        raise ValueError('Slider round trip failed.')
+    if b'"wildcard"' in raw:
+        return 'Verified a reversible 500 Mbps slider binding in memory. Check the wildcard menu in SteamVR.'
+    return 'Verified 350 to 500 Mbps and back in memory. No SteamVR file was modified.'
+
+
+def change(root, restore, stopped=_stopped):
+    stopped()
+    schema = _schema_path(root)
     before = _read(schema)
     after = plan(before, restore)
     if before == after:
@@ -144,15 +199,17 @@ def change(root, restore, stopped=_stopped):
         os.replace(candidate, schema)
         if _read(schema) != after:
             raise RuntimeError('Unable to verify the new slider. Inspect the settings and retained backup.')
+    if not restore and b'"wildcard"' in before:
+        return 'Added a 500 Mbps control alongside Steam Link dynamic settings. Check the slider in SteamVR.'
     return ('Restored the original Steam Link slider.' if restore else
             'Steam Link manual slider set to 25-500 Mbps. Auto is unchanged.')
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 or sys.argv[1] not in ('install', 'restore'):
-        sys.exit('Expected install or restore and the SteamVR directory.')
+    if len(sys.argv) != 3 or sys.argv[1] not in ('check', 'install', 'restore'):
+        sys.exit('Expected check, install or restore and the SteamVR directory.')
     try:
-        print(change(sys.argv[2], sys.argv[1] == 'restore'))
+        print(check(sys.argv[2]) if sys.argv[1] == 'check' else change(sys.argv[2], sys.argv[1] == 'restore'))
     except FileNotFoundError:
         sys.exit('Steam Link settings schema not found. Check the SteamVR installation.')
     except PermissionError:

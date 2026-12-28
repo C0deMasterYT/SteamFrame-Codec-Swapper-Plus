@@ -6,6 +6,8 @@ param(
     [string]$OutputDirectory = '',
     # Rebuild the PC hook binaries from Native\H264Hook instead of taking them from CodecLabSource.
     [switch]$BuildBackend,
+    # Run .NET and CPU-only native checks, then inspect the installed slider in memory if available.
+    [switch]$Verify,
     # Include the separately gated, exact-build 8-bit AV1 paired trial (requires a validated Frame module/source archive).
     [switch]$IncludeExperimentalAV1,
     # Stock 7.2 AV1 (default with -BuildBackend, opt out with -IncludeStock72AV1:$false): no replacement module or GPL module source archive.
@@ -26,6 +28,12 @@ try {
         $stock72Helper = Join-Path $PSScriptRoot 'Frame\AV1\stock72\root_stock72.py'
         if (-not (Select-String -LiteralPath $stock72Helper -Pattern "^MODULE_SHA = '[0-9a-f]{64}'$" -Quiet)) {
             throw 'The stock 7.2 module fingerprint is not pinned yet. Do not enable the trial until the exact tested module is recorded.'
+        }
+    }
+    if ($Verify) {
+        foreach ($project in @('CodecSwapperTests', 'PatcherTests', 'CoreTests', 'StreamingHealthTests')) {
+            & dotnet test (Join-Path $PSScriptRoot "Tests\$project") --nologo
+            if ($LASTEXITCODE -ne 0) { throw "Windows verification failed in $project." }
         }
     }
     function Test-InUse([string]$directory) {
@@ -76,6 +84,12 @@ try {
         $scratch = Join-Path ([IO.Path]::GetTempPath()) ('av1lab-' + [guid]::NewGuid().ToString('N'))
         try {
             & (Join-Path $PSScriptRoot 'Native\H264Hook\build.ps1') -OutputDirectory $scratch
+            if ($Verify) {
+                foreach ($test in @('picture_abi_test.exe', 'hevc_options_test.exe')) {
+                    & (Join-Path $scratch $test)
+                    if ($LASTEXITCODE -ne 0) { throw "Native check failed in $test." }
+                }
+            }
             foreach ($file in @('SteamFrameH264Hook.dll', 'hook_control.exe')) { Copy-Item -LiteralPath (Join-Path $scratch $file) -Destination (Join-Path $lab 'Backend') }
         } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }
     } else {
@@ -107,6 +121,12 @@ try {
         try {
             & (Join-Path $PSScriptRoot 'Native\AV1Lab\build.ps1') -OutputDirectory $av1BackendBuild
             if ($LASTEXITCODE -ne 0) { throw 'The AV1 NVENC backend build failed.' }
+            if ($Verify) {
+                foreach ($test in @('legacy_picture_test.exe', 'abi11.exe', 'abi12.exe')) {
+                    & (Join-Path $av1BackendBuild $test)
+                    if ($LASTEXITCODE -ne 0) { throw "Native check failed in $test." }
+                }
+            }
             foreach ($file in @('SteamFrameAV1Backend.dll', 'trial_control.exe')) {
                 $built = Join-Path $av1BackendBuild $file
                 if (-not (Test-Path -LiteralPath $built)) { throw "AV1 backend build did not produce $file." }
@@ -133,6 +153,11 @@ try {
     $driverPackage = Join-Path $lab 'Backend\Driver'
     New-Item -ItemType Directory -Path (Join-Path $driverPackage 'bin\win64') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $lab 'Backend\SteamFrameH264Hook.dll') -Destination (Join-Path $driverPackage 'bin\win64\driver_steamframe.dll')
+    $resources = Join-Path $driverPackage 'resources'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CodecSwapper\DriverResources') -Destination $resources -Recurse -Force
+    foreach ($relative in @('settings\settingsschema.vrsettings', 'settings\default.vrsettings', 'localization\localization.json', 'localization\localization_en_us.json')) {
+        Get-Content -LiteralPath (Join-Path $resources $relative) -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop | Out-Null
+    }
     Set-Content -LiteralPath (Join-Path $driverPackage 'driver.vrdrivermanifest') -Encoding ASCII -Value '{"alwaysActivate": true, "name": "steamframe", "directory": "", "resourceOnly": false, "hmd_presence": []}'
     foreach ($file in @('CodecSwapper.exe', 'CodecLab\session_supervisor.py', 'CodecLab\link_slider.py', 'CodecLab\runtime\python.exe', 'CodecLab\Backend\hook_control.exe', 'CodecLab\Backend\SteamFrameH264Hook.dll', 'Native\SteamFrameEncoderProbe.dll', 'Native\SteamFrameBenchmark.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "Package is incomplete: $file is missing." }
@@ -144,6 +169,24 @@ try {
         else { $av1Required += @('CodecLab\AV1\root_session.py', 'CodecLab\AV1\Assets\steam-frame-av1-lab.ko', 'CodecLab\AV1\Assets\decoder-source.zip') }
         foreach ($file in $av1Required) {
             if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "AV1 package is incomplete: $file is missing." }
+        }
+    }
+    if ($Verify) {
+        $runtimePython = Join-Path $lab 'runtime\python.exe'
+        & $runtimePython -I -B -c "import link_slider; print('Packaged Steam Link helper imported successfully.')"
+        if ($LASTEXITCODE -ne 0) { throw 'The packaged runtime could not load the Steam Link slider helper.' }
+        $openVrPaths = Join-Path $env:LOCALAPPDATA 'openvr\openvrpaths.vrpath'
+        $runtimePath = $null
+        if (Test-Path -LiteralPath $openVrPaths) {
+            $runtimePath = (Get-Content -LiteralPath $openVrPaths -Encoding UTF8 -Raw | ConvertFrom-Json).runtime |
+                Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'drivers\vrlink\resources\settings\settingsschema.vrsettings')) } |
+                Select-Object -First 1
+        }
+        if ($runtimePath) {
+            & $runtimePython -I -B (Join-Path $lab 'link_slider.py') check $runtimePath
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Installed Steam Link schema not recognized. Use the Codec Swapper slider.' }
+        } else {
+            Write-Warning 'No installed Steam Link schema found. Built-in slider check skipped.'
         }
     }
     if ($Zip) {

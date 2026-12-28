@@ -28,7 +28,17 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         if (!IsRegistered()) return SteamVrDriverState.NotInstalled;
         var package = Path.Combine(packageDirectory, "bin", "win64", "driver_steamframe.dll");
         if (!File.Exists(InstalledDll)) return SteamVrDriverState.Outdated;
-        return File.Exists(package) && !FilesEqual(package, InstalledDll) ? SteamVrDriverState.Outdated : SteamVrDriverState.Installed;
+        if (File.Exists(package) && !FilesEqual(package, InstalledDll)) return SteamVrDriverState.Outdated;
+        var resources = Path.Combine(packageDirectory, "resources");
+        if (Directory.Exists(resources))
+        {
+            foreach (var source in Directory.EnumerateFiles(resources, "*", SearchOption.AllDirectories))
+            {
+                var installed = Path.Combine(installDirectory, Path.GetRelativePath(packageDirectory, source));
+                if (!File.Exists(installed) || !FilesEqual(source, installed)) return SteamVrDriverState.Outdated;
+            }
+        }
+        return SteamVrDriverState.Installed;
     }
 
     public bool IsRegistered() => IsRegistered(installDirectory);

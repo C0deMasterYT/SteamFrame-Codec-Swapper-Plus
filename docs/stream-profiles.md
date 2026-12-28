@@ -8,16 +8,23 @@ Close Codec Swapper and SteamVR. Use a checkout of `feature/av1-stock-7.2-probe`
 if (!(Test-Path .\artifacts\CodecLab\runtime\python.exe)) {
     .\Tools\Prepare-CodecLab.ps1
 }
-dotnet test .\Tests\CodecSwapperTests --nologo
-if ($LASTEXITCODE -ne 0) { throw 'The desktop tests failed.' }
-dotnet test .\Tests\PatcherTests --nologo
-if ($LASTEXITCODE -ne 0) { throw 'The driver tests failed.' }
-.\Package-CodecSwapper.ps1 -BuildBackend
+.\Package-CodecSwapper.ps1 -BuildBackend -Verify
 ~~~
+
+The verification switch runs four .NET suites and CPU-only native tests. It also checks that the bundled Python runtime loads the slider helper. If the local OpenVR paths identify a Steam Link schema, the helper checks it in memory. The build does not install driver changes or start a headset session.
 
 To exercise the optional driver round trip, set the environment variable SLVR_PATCHER_LOCAL_FIXTURE to the full path of a supported unmodified driver_vrlink.dll before running the tests. The test uses a temporary copy and compares the restored bytes after each install.
 
 Use the fresh output directory printed by the script. The normal first slot is **artifacts\CodecSwapper**. Do not copy only the executable onto an older package. The AV1 client, supervisor, native encoder and settings protocol must agree. Use the PowerShell switch `-IncludeStock72AV1:$false` to omit AV1. The integrated controls require the stock 7.2 package. Explicit legacy builds retain the separate fixed 8-bit trial in the desktop tray.
+
+## SteamVR Settings
+
+With SteamVR closed, choose **SteamVR driver → Install (or update)** from the tray. This installs the Codec Swapper settings page alongside the driver. The tray checks the settings resources when detecting an outdated driver. Keep the app running. At the first connection it seeds the controls from your current profile. The settings page does not reapply stale actions from a previous SteamVR run.
+
+1. Open **SteamVR Settings → Codec Swapper**. Turn on AV1 for its depth and keyframe controls, or turn it off and choose HEVC or H.264 as the base codec.
+2. Adjust rate control, preset, VBV or multipass. These edits open a pending change on the dashboard when it is visible, or in the desktop editor otherwise. You can also use **Review pending stream changes**.
+3. Use **Apply**, **Restart stream**, **Restart SteamVR**, **Later** or **Discard** in the review panel. Editing a SteamVR value never starts a codec session on its own. HUD, logging and counter controls are immediate.
+4. Keep using the Steam Link page for built-in settings. Codec Swapper adds no second set of network controls to its driver page.
 
 ## What to expect
 
@@ -37,13 +44,13 @@ The desktop and SteamVR dashboard share the same draft. Choose **Later** to hold
 
 ## Built-in Steam Link slider
 
-With SteamVR closed, choose **Steam Link driver limits → Install 1,000 Mbps driver ceiling**. This also attempts to set the built-in manual slider to 25–500 Mbps. To change just the control, choose **Set Steam Link slider to 500 Mbps**. Only a recognized target slider with the original Auto condition is eligible. An unsupported or custom range stays intact. The desktop slider remains available independently.
+With SteamVR closed, choose **Steam Link driver limits → Install 1,000 Mbps driver ceiling**. This also attempts to set the built-in manual slider to 25–500 Mbps. To change just the control, choose **Set Steam Link slider to 500 Mbps**. The helper recognizes two layouts. A schema with an explicit 350 Mbps slider gets only its maximum changed. A single wildcard page has no maximum to edit. The helper inserts a 25–500 Mbps slider for the existing target key before the original wildcard. It keeps the Auto condition and all dynamic settings. Check the result in SteamVR. Some versions may show the original control as well or ignore the new one. If so, restore the slider and use the desktop or dashboard control. Unrecognized layouts and custom ranges stay intact. The desktop slider remains available independently.
 
 The installer checks the selected SteamVR installation's drivers/vrlink/resources/settings/settingsschema.vrsettings. It preserves formatting, comments, Auto and every other control. A content-specific backup stays beside the original. Use **Restore Steam Link slider** to undo this change separately from the driver. SteamVR updates may replace either file. If the schema changed after installation the helper refuses to overwrite it.
 
 ## Hardware checks before release
 
-1. Start with HEVC. Verify the tab works with the wrist HUD hidden. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
+1. Start with HEVC. Confirm the driver settings page appears after updating. Verify the tab works with the wrist HUD hidden. Change an encoder option in SteamVR Settings, discard it in review and confirm it reverts on the settings page. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
 2. With SteamVR closed, install the higher ceiling and verify the indicated limit. Test Auto on HEVC with a busy scene. Track actual encoder output, packet loss, frame holds and latency separately. A rate above 500 Mbps is possible only if Steam Link requests it and the full path can sustain it.
 3. Connect the dedicated dongle and Wi-Fi access point. Choose **Allow** and complete any restart. Check actual traffic or Steam Link diagnostics for each adapter. The displayed preference alone cannot prove simultaneous use. Compare one link at a time under the same scene load.
 4. Verify H.264 switching and width restoration. Change an encoder setting and cancel the restart. Confirm the running stream is unaffected. Repeat and confirm the restart.

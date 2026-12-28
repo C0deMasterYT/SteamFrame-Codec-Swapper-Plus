@@ -5,6 +5,7 @@ public sealed class StreamDashboard(OpenVrOverlayApi api, Action<string, int> se
 {
     public ProfileView? View { get; set; }
     public bool OpenRequested { get; set; }
+    public bool ReviewRequested { get; set; }
     private ulong _main, _thumbnail;
     private ProfileView? _rendered;
     private Point _pointer = new(-1, -1);
@@ -15,6 +16,12 @@ public sealed class StreamDashboard(OpenVrOverlayApi api, Action<string, int> se
     public void Tick()
     {
         if (View is not { } view || !api.Connected) return;
+        if (ReviewRequested)
+        {
+            ReviewRequested = false;
+            if (_main != 0 && api.DashboardVisible()) OpenRequested = true;
+            else send("desktop-review", 0);
+        }
         if (_main == 0)
         {
             if (Environment.TickCount64 < _retryAfter) return;
@@ -70,6 +77,7 @@ public sealed class StreamDashboard(OpenVrOverlayApi api, Action<string, int> se
         if (api.Connected && _main != 0) api.DestroyOverlay(_main);
         if (api.Connected && _thumbnail != 0) api.DestroyOverlay(_thumbnail);
         _main = _thumbnail = 0;
+        ReviewRequested = OpenRequested = false;
         _pressed = _hover = null;
         _rendered = null;
         _retryAfter = 0;

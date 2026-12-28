@@ -37,6 +37,22 @@ public sealed class SteamVrDriverTests : IDisposable
     }
 
     [Fact]
+    public void Changed_or_missing_settings_resources_trigger_a_driver_update()
+    {
+        var relative = Path.Combine("resources", "settings", "settingsschema.vrsettings");
+        _driver.Install();
+        Directory.CreateDirectory(Path.Combine(Package, "resources", "settings"));
+        File.WriteAllText(Path.Combine(Package, relative), "[]");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.Equal(SteamVrDriverState.Installed, _driver.Inspect());
+        File.WriteAllText(Path.Combine(Installed, relative), "older");
+        Assert.Equal(SteamVrDriverState.Outdated, _driver.Inspect());
+        _driver.Install();
+        Assert.Equal("[]", File.ReadAllText(Path.Combine(Installed, relative)));
+    }
+
+    [Fact]
     public void Installing_or_removing_also_unregisters_the_folder_used_before_the_rename()
     {
         Directory.CreateDirectory(Legacy);

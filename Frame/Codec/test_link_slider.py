@@ -1,6 +1,7 @@
 """Local-only schema tests. No installed SteamVR files are used."""
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 import link_slider as slider
@@ -16,6 +17,10 @@ EXAMPLE = (b'\xef\xbb\xbf{\r\n'
            b'{"name":"/settings/driver_vrlink/streamFormatWidth","max":1344},'
            b']}]}\r\n')
 CHANGED = EXAMPLE.replace(b': 350,', b': 500,')
+
+
+DYNAMIC = json.dumps([{"title": "#{vrlink}Settings_Title", "values": [
+    {"name": "/settings/driver_vrlink/*", "type": "wildcard"}]}], indent=4).encode('utf-8')
 
 
 class SteamLinkSliderTests(unittest.TestCase):
@@ -36,6 +41,42 @@ class SteamLinkSliderTests(unittest.TestCase):
         self.assertEqual(slider.plan(CHANGED, restore=True), EXAMPLE)
         self.assertEqual(slider.plan(EXAMPLE.replace(b': 350,', b': 350.0,')),
                          CHANGED.replace(b': 500,', b': 500.0,'))
+
+    def test_dynamic_steam_link_page_preserves_the_wildcard_and_auto_condition(self):
+        for schema in (DYNAMIC, DYNAMIC.replace(b'\n', b'\r\n'), b'\xef\xbb\xbf' + DYNAMIC.replace(b'\n', b'\r\n')):
+            self.file.write_bytes(schema)
+            self.assertIn('in memory', slider.check(self.root))
+            self.apply()
+            edited = self.file.read_bytes()
+            controls = json.loads(edited)[0]['values']
+            self.assertEqual(controls[1:], json.loads(schema)[0]['values'])
+            self.assertEqual(controls[0]['name'], slider.TARGET)
+            self.assertEqual(controls[0]['requires'], {slider.AUTO: False})
+            self.assertEqual((controls[0]['min'],controls[0]['max']), (25,500))
+            self.apply()
+            self.assertEqual(self.file.read_bytes(), edited)
+            self.apply(True)
+            self.assertEqual(self.file.read_bytes(), schema)
+
+    def test_dynamic_schemas_with_extra_controls_or_user_changes_are_not_replaced(self):
+        for other in (DYNAMIC.replace(b'vrlink/*', b'unknown/*'),
+                      DYNAMIC.replace(b'"values": [', b'"values": [{},')):
+            with self.assertRaises(ValueError):
+                slider.plan(other)
+        self.file.write_bytes(DYNAMIC)
+        self.apply()
+        other = self.file.read_bytes() + b'\n'
+        self.file.write_bytes(other)
+        with self.assertRaises(ValueError):
+            self.apply(True)
+        self.assertEqual(self.file.read_bytes(), other)
+
+    def test_build_preflight_only_reads_the_schema(self):
+        with patch('link_slider.os.replace') as replace:
+            self.assertIn('in memory', slider.check(self.root))
+            replace.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), EXAMPLE)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
 
     def test_backup_round_trip_is_idempotent(self):
         self.apply()

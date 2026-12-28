@@ -54,7 +54,7 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _patchMenu = new("Steam Link driver limits");
     private readonly ToolStripMenuItem _patchState = new() { Enabled = false };
     private readonly ToolStripMenuItem _installPatch = new("Install 500 Mbps driver ceiling");
-    private readonly ToolStripMenuItem _removePatch = new("Remove patch");
+    private readonly ToolStripMenuItem _removePatch = new("Restore original driver");
     private readonly ToolStripMenuItem _admin = new("Restart as administrator");
     private readonly ToolStripMenuItem _driverMenu = new("SteamVR driver");
     private readonly SteamVrDriver _driver;
@@ -529,7 +529,7 @@ public sealed partial class TrayApp : ApplicationContext
     private async Task ChangeLinkSliderAsync(bool restore)
     {
         var action = restore ? "Restore the original Steam Link slider from its matching backup?" :
-            "Set the built-in Steam Link target slider to 25–500 Mbps? A verified backup will be kept.";
+            "Set the built-in Steam Link target slider to 25–500 Mbps? A verified backup will be kept. Wildcard menus may also show the original slider.";
         if (MessageBox.Show(action + " This leaves Auto and the installed driver ceiling unchanged.",
             "Steam Link target bitrate", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;

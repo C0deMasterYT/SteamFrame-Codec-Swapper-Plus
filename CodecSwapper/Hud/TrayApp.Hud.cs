@@ -27,7 +27,7 @@ public sealed partial class TrayApp
         _ = ReadCapAsync();
         _statsService.Sampled += (sample, _) => _lastSample = sample;
         _steamVrSeen = OpenVrOverlayApi.IsVrServerRunning();
-        _hudTimer.Tick += (_, _) => { FollowSteamVrStart(); RefreshHudWidth(); PushHudView(); };
+        _hudTimer.Tick += (_, _) => { FollowSteamVrStart(); RefreshHudWidth(); PushHudView(); _ = PollSteamVrPanelAsync(); };
         _hudTimer.Start();
         ApplyHudEnabled();
     }
@@ -98,6 +98,9 @@ public sealed partial class TrayApp
                 _hudSettings.FadeDistanceCm = message.Settings.FadeDistanceCm;
                 _hudSettings.GuideDone = message.Settings.GuideDone;
                 SaveHud();
+                break;
+            case "profile-action" when message.Kind == "desktop-review":
+                if (!_busy && !_exiting) ShowProfiles();
                 break;
             case "profile-action" when message.Kind != null: ProfileAction(message.Kind, message.Value); break;
             case "action":

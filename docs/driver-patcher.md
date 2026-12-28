@@ -7,7 +7,7 @@ The supported Steam Link driver layouts have two bitrate ceilings, 232 Mbps with
 1. Close SteamVR. Installation and restore check for vrserver.exe before replacing the file.
 2. Open **Steam Link driver limits** in the tray. Check compatibility and the current limit.
 3. Choose the 500 Mbps or 1,000 Mbps option. The higher ceiling requires explicit confirmation. An existing verified 500 Mbps override is restored before the upgrade.
-4. To undo the override, close SteamVR and choose **Remove patch**. Recheck the driver after SteamVR updates.
+4. To undo the override, close SteamVR and choose **Restore original driver**. Recheck the driver after SteamVR updates.
 
 The 1,000 Mbps installer also attempts to extend the built-in Steam Link slider. **Restore Steam Link slider** reverses only the slider change. Selecting Auto alone never installs the higher ceiling. Manual stays at 25–500 Mbps. See the [profile guide](stream-profiles.md) for encoder limits.
 

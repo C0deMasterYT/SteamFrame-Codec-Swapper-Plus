@@ -63,7 +63,7 @@ public sealed partial class TrayApp
         if (state.InstalledCapMbps == 1000) return;
         if (!state.CanApply && !state.CanRestore) throw new InvalidOperationException(state.Message);
         if (MessageBox.Show("Allow Steam Link to request up to 1,000 Mbps? This changes both driver ceilings. " +
-            "This also sets the built-in Steam Link slider to 25–500 Mbps on recognized layouts. AV1 stays at 480 Mbps and H.264 at 500 Mbps. " +
+            "This also sets the built-in Steam Link slider to 25–500 Mbps on recognized layouts. Wildcard menus may also show the original slider. AV1 stays at 480 Mbps and H.264 at 500 Mbps. " +
             "Actual rates depend on the encoder and link. An existing 500 Mbps override will be restored first. " +
             "The original driver backup is retained.", "Steam Link driver limits", MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;

@@ -51,6 +51,7 @@ public static class HudHost
                     }
                     else if (message.Type == "profiles") dashboard.View = message.Profile;
                     else if (message.Type == "show-profiles") dashboard.OpenRequested = true;
+                    else if (message.Type == "review-profiles") dashboard.ReviewRequested = true;
                     else if (message.Type == "quit") quit = true;
                 }
             }
