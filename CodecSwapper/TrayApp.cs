@@ -65,11 +65,13 @@ public sealed partial class TrayApp : ApplicationContext
     public TrayApp(bool autostart)
     {
         SteamFrame.Core.AdaptivePatchScanner.LayoutLearned += TrayLog;
-        _preferences.AutomaticBandwidth = LiveBitrate.ReadAutomatic(_paths.Config) ?? _preferences.AutomaticBandwidth;
+        _av1Status = _av1Trial.ReadStatus();
+        // An active or unresolved AV1 mount owns temporary host settings. Never adopt those as HEVC defaults.
+        if (!_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale)
+            LiveBitrate.SeedProfiles(_preferences, _paths, firstLaunch: !File.Exists(AppData.SettingsPath));
         _preferences.HevcProfile ??= _preferences.Profile(StreamCodec.Hevc);
         _preferences.H264Profile ??= _preferences.Profile(StreamCodec.H264);
         _av1Trial.Profile = _preferences.Profile(StreamCodec.Av1);
-        _av1Status = _av1Trial.ReadStatus();
         _codec = new CodecController(sessionDirectory: AppData.SessionDirectory, steamPaths: _paths);
         _patch = new DriverPatch(new BitratePatcher(), _paths.Driver);
         _liveBitrate = new LiveBitrate(_paths);

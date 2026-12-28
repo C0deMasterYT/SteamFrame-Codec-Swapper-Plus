@@ -96,7 +96,7 @@ public sealed partial class TrayApp
             if (av1.Live || av1.Orphaned || av1.Stale) return;
             if (_av1Status.Live) _profileNotice = av1.Message;
             var liveAuto = _steamVrSeen && Environment.TickCount64 < _liveAutoUntil ? _liveAuto : null;
-            if (Environment.TickCount64 >= _followAfter && (liveAuto ?? LiveBitrate.ReadAutomatic(_paths.Config)) is bool automatic &&
+            if (Environment.TickCount64 >= _followAfter && (liveAuto ?? LiveBitrate.ReadAutomatic(_paths.Config, _paths.Defaults)) is bool automatic &&
                 automatic != _preferences.AutomaticBandwidth)
             {
                 _preferences.AutomaticBandwidth = automatic;

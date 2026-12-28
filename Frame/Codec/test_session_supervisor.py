@@ -138,6 +138,28 @@ class HostSettingsTests(unittest.TestCase):
   restarted=object.__new__(service.Supervisor);restarted.steam=self.instance.steam;restarted.directory=self.instance.directory
   restarted.host_path=self.instance.host_path;restarted.load_host_state()
   self.assertEqual(restarted.host_state['original']['targetBandwidth'],200.0)
+ def test_automatic_bandwidth_inherits_driver_default_and_respects_manual_override(self):
+  self.instance.vr=self.instance.steam/'SteamVR/bin/win64'
+  defaults=self.instance.steam/'SteamVR/drivers/vrlink/resources/settings/default.vrsettings'
+  defaults.parent.mkdir(parents=True)
+  defaults.write_text(json.dumps({'driver_vrlink':{'automaticBandwidth':True,'recommendedBandwidthMbit':200,
+                        'targetBandwidth':200,'10bit':True,'automaticStreamFormatWidth':True,'streamFormatWidth':1024}}))
+  original=defaults.read_bytes()
+  for section,expected in (({},True),({'targetBandwidth':500},True),({'automaticBandwidth':False},False)):
+   self.settings.write_text(json.dumps({'driver_vrlink':section}))
+   before=self.settings.read_bytes()
+   self.instance.automatic_cache=(-10,not expected)
+   self.assertEqual(self.instance.automatic_bandwidth(),expected)
+   self.assertEqual(self.settings.read_bytes(),before)
+   self.assertEqual(defaults.read_bytes(),original)
+  self.settings.unlink()
+  self.instance.automatic_cache=(-10,False)
+  self.assertTrue(self.instance.automatic_bandwidth())
+ def test_unreadable_settings_do_not_reset_the_cached_bandwidth_mode(self):
+  for raw in ('{','{"driver_vrlink":null}','{"driver_vrlink":{"automaticBandwidth":"false"}}'):
+   self.settings.write_text(raw)
+   self.instance.automatic_cache=(-10,True)
+   self.assertTrue(self.instance.automatic_bandwidth())
  def test_automatic_bandwidth_is_reported_not_changed(self):
   self.instance.automatic_cache=(0.0,False)
   self.assertTrue(self.instance.automatic_bandwidth())

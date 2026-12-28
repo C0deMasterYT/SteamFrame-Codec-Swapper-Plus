@@ -111,6 +111,60 @@ public sealed class SettingsFileTests : IDisposable
     public SettingsFileTests() => Directory.CreateDirectory(_dir);
 
     [Fact]
+    public void Missing_user_keys_inherit_steam_link_auto_without_pinning_a_target()
+    {
+        var paths = new SteamPaths(_dir, Path.Combine(_dir, "SteamVR"));
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.Defaults)!);
+        const string defaults = """
+            {"driver_vrlink":{"automaticBandwidth":true,"targetBandwidth":200,"recommendedBandwidthMbit":200,
+              "10bit":true,"automaticStreamFormatWidth":true,"streamFormatWidth":1024}}
+            """;
+        File.WriteAllText(paths.Defaults, defaults);
+        var prefs = new FramePreferences();
+        LiveBitrate.SeedProfiles(prefs, paths, firstLaunch: true);
+        Assert.True(prefs.AutomaticBandwidth);
+        Assert.True(prefs.Profile(StreamCodec.Hevc).Automatic);
+        Assert.True(prefs.Profile(StreamCodec.Av1).Automatic);
+        Assert.Equal(200, prefs.CodecTargetMbps);
+        Assert.Contains("hold_target=0", HevcOptions.Text(prefs));
+        Assert.False(File.Exists(paths.Config));
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.Config)!);
+        const string user = """{"driver_vrlink":{"targetBandwidth":900,"recommendedBandwidthMbit":500}}""";
+        File.WriteAllText(paths.Config, user);
+        prefs.StoreProfile(StreamCodec.Hevc, new(327, Automatic: true));
+        prefs.StoreProfile(StreamCodec.Av1, new(480, OutputDepth: 10));
+        LiveBitrate.SeedProfiles(prefs, paths, firstLaunch: false);
+        Assert.True(prefs.AutomaticBandwidth);
+        Assert.Equal(327, prefs.CodecTargetMbps);
+        Assert.Equal(new StreamProfile(480, OutputDepth: 10), prefs.Profile(StreamCodec.Av1));
+        Assert.Equal(user, File.ReadAllText(paths.Config));
+        Assert.Equal(defaults, File.ReadAllText(paths.Defaults));
+    }
+
+    [Fact]
+    public void Explicit_manual_mode_wins_and_transient_parse_errors_do_not_change_policy()
+    {
+        var paths = new SteamPaths(_dir, _dir);
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.Defaults)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.Config)!);
+        File.WriteAllText(paths.Defaults, """{"driver_vrlink":{"automaticBandwidth":true,"targetBandwidth":200}}""");
+        File.WriteAllText(paths.Config, """{"driver_vrlink":{"automaticBandwidth":false,"targetBandwidth":419}}""");
+        var prefs = new FramePreferences { AutomaticBandwidth = true };
+        LiveBitrate.SeedProfiles(prefs, paths, firstLaunch: true);
+        Assert.False(prefs.AutomaticBandwidth);
+        Assert.Equal(419, prefs.CodecTargetMbps);
+        Assert.False(prefs.Profile(StreamCodec.Av1).Automatic);
+        Assert.Equal(419, prefs.Profile(StreamCodec.Av1).ManualMbps);
+        File.WriteAllText(paths.Config, "{");
+        Assert.Null(LiveBitrate.ReadAutomatic(paths.Config, paths.Defaults));
+        LiveBitrate.SeedProfiles(prefs, paths, firstLaunch: false);
+        Assert.False(prefs.AutomaticBandwidth);
+        Assert.Equal(419, prefs.CodecTargetMbps);
+        File.WriteAllText(paths.Config, "{}");
+        Assert.True(LiveBitrate.ReadAutomatic(paths.Config, paths.Defaults));
+    }
+
+    [Fact]
     public void Write_sets_the_target_and_keeps_every_other_key()
     {
         File.WriteAllText(File_, "{\n  \"steamvr\": {\"x\": 1},\n  \"driver_vrlink\": {\"automaticBandwidth\": false, \"targetBandwidth\": 200, \"other\": \"keep\"}\n}");

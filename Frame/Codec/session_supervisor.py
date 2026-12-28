@@ -164,8 +164,18 @@ class Supervisor:
   """SteamVR's Automatic bandwidth is the user's choice and is left alone; the tray shows a note when it is on."""
   now=time.monotonic()
   if now-self.automatic_cache[0]>=5:
-   try:value=self.read_settings().get('driver_vrlink',{}).get('automaticBandwidth') is True
-   except (OSError,ValueError):value=self.automatic_cache[1]
+   try:
+    try:user=self.read_settings().get('driver_vrlink',{})
+    except FileNotFoundError:user={}
+    if not isinstance(user,dict):raise ValueError('Invalid Steam Link settings')
+    if 'automaticBandwidth' in user:
+     value=user['automaticBandwidth']
+    else:
+     # SteamVR omits inherited options from the user's steamvr.vrsettings.
+     defaults=self.vr.parent.parent/'drivers/vrlink/resources/settings/default.vrsettings'
+     value=json.loads(defaults.read_text(encoding='utf-8-sig'))['driver_vrlink']['automaticBandwidth']
+    if type(value) is not bool:raise ValueError('Invalid automatic bandwidth setting')
+   except (OSError,ValueError,KeyError,TypeError,AttributeError):value=self.automatic_cache[1]
    self.automatic_cache=(now,value)
   return self.automatic_cache[1]
  def log(self,text):

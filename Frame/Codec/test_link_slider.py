@@ -78,6 +78,36 @@ class SteamLinkSliderTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), EXAMPLE)
         self.assertEqual(list(self.file.parent.iterdir()), [self.file])
 
+    def test_wildcard_with_inherited_auto_reports_the_default_separately_from_the_range(self):
+        self.file.write_bytes(DYNAMIC)
+        defaults = self.file.with_name('default.vrsettings')
+        raw = json.dumps({'driver_vrlink': {'displayFrequency': 90, 'automaticBandwidth': True,
+                           'targetBandwidth': 200, 'recommendedBandwidthMbit': 200, '10bit': True,
+                           'automaticStreamFormatWidth': True, 'streamFormatWidth': 1024}}).encode('utf-8-sig')
+        defaults.write_bytes(raw)
+        before = slider.check(self.root)
+        self.assertIn('in memory', before)
+        self.assertIn('defaults to Auto with a 200 Mbps target', before)
+        self.assertIn('500 Mbps', before)
+        self.assertEqual(self.file.read_bytes(), DYNAMIC)
+        self.apply()
+        installed = slider.check(self.root)
+        self.assertIn('wildcard', installed)
+        self.assertIn('Check the visible slider', installed)
+        self.assertEqual(defaults.read_bytes(), raw)
+        self.apply(True)
+        self.assertEqual(self.file.read_bytes(), DYNAMIC)
+        self.assertEqual(defaults.read_bytes(), raw)
+
+    def test_unusable_driver_defaults_cannot_override_schema_verification(self):
+        defaults = self.file.with_name('default.vrsettings')
+        for raw in (b'{', b'null', b'{"driver_vrlink":{"targetBandwidth":200,"automaticBandwidth":"false"}}'):
+            defaults.write_bytes(raw)
+            result = slider.check(self.root)
+            self.assertIn('in memory', result)
+            self.assertNotIn('defaults to', result)
+            self.assertEqual(defaults.read_bytes(), raw)
+
     def test_backup_round_trip_is_idempotent(self):
         self.apply()
         self.apply()

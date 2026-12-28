@@ -160,16 +160,34 @@ def _schema_path(root):
     return schema
 
 
+def _driver_defaults(schema):
+    """Optional context for preflight only. Neither number is a slider limit."""
+    try:
+        raw = _read(schema.with_name('default.vrsettings'))
+        values = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique)['driver_vrlink']
+        auto, target = values['automaticBandwidth'], values['targetBandwidth']
+        if type(auto) is bool and type(target) in (int, float) and 0 < target <= 10000:
+            mode = 'Auto' if auto else 'manual mode'
+            return f' The driver defaults to {mode} with a {target:g} Mbps target.'
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return ''
+
+
 def check(root):
-    raw = _read(_schema_path(root))
+    schema = _schema_path(root)
+    raw = _read(schema)
     after = plan(raw)
+    info = _driver_defaults(schema)
     if after == raw:
-        return 'The Steam Link target slider already reaches 500 Mbps.'
+        if b'"wildcard"' in raw:
+            return 'The wildcard schema includes a 500 Mbps binding. Check the visible slider in SteamVR.' + info
+        return 'The Steam Link schema already specifies a 500 Mbps slider maximum.' + info
     if plan(after, restore=True) != raw:
         raise ValueError('Slider round trip failed.')
     if b'"wildcard"' in raw:
-        return 'Verified a reversible 500 Mbps slider binding in memory. Check the wildcard menu in SteamVR.'
-    return 'Verified 350 to 500 Mbps and back in memory. No SteamVR file was modified.'
+        return 'Verified a reversible 500 Mbps slider binding in memory. Check the wildcard menu in SteamVR.' + info
+    return 'Verified 350 to 500 Mbps and back in memory. No SteamVR file was modified.' + info
 
 
 def change(root, restore, stopped=_stopped):
@@ -178,6 +196,9 @@ def change(root, restore, stopped=_stopped):
     before = _read(schema)
     after = plan(before, restore)
     if before == after:
+        if b'"wildcard"' in before:
+            return ('The original wildcard layout is already in place.' if restore else
+                    'The 500 Mbps binding is already present. Check the visible slider in SteamVR.')
         return 'The Steam Link slider already has the requested range.'
     original = after if restore else before
     backup = schema.with_name(schema.name + '.codecswapper-' + hashlib.sha256(original).hexdigest() + '.bak')

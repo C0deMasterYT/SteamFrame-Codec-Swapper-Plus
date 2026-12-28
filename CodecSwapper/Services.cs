@@ -85,18 +85,61 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     /// </summary>
     public Task<double?> ReadTargetAsync() => Task.Run<double?>(() => ReadFileTarget(paths.Config));
 
-    public static bool? ReadAutomatic(string path)
+    private readonly record struct Bandwidth(bool? Automatic = null, double? Target = null);
+
+    // Missing means inherit. A malformed or temporarily locked user file must not switch modes.
+    private static Bandwidth? ReadBandwidth(string path)
     {
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(file, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("driver_vrlink", out var section) &&
-                section.ValueKind == JsonValueKind.Object && section.TryGetProperty("automaticBandwidth", out var auto) &&
-                auto.ValueKind is JsonValueKind.True or JsonValueKind.False) return auto.GetBoolean();
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (!doc.RootElement.TryGetProperty("driver_vrlink", out var section)) return new Bandwidth();
+            if (section.ValueKind != JsonValueKind.Object) return null;
+            bool? automatic = null;
+            if (section.TryGetProperty("automaticBandwidth", out var auto))
+            {
+                if (auto.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+                automatic = auto.GetBoolean();
+            }
+            double? target = null;
+            if (section.TryGetProperty("targetBandwidth", out var number) && number.ValueKind == JsonValueKind.Number &&
+                number.TryGetDouble(out var rate) && double.IsFinite(rate)) target = rate;
+            return new Bandwidth(automatic, target);
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { }
-        return null;
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return new Bandwidth(); }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    public static bool? ReadAutomatic(string path, string? defaults = null)
+    {
+        if (ReadBandwidth(path) is not { } user) return null;
+        return user.Automatic ?? (defaults is null ? null : ReadBandwidth(defaults)?.Automatic);
+    }
+
+    public static void SeedProfiles(FramePreferences prefs, SteamPaths steam, bool firstLaunch)
+    {
+        if (ReadBandwidth(steam.Config) is not { } user) return;
+        var defaults = ReadBandwidth(steam.Defaults);
+        var auto = user.Automatic ?? defaults?.Automatic;
+        if (auto is bool current) prefs.AutomaticBandwidth = current;
+
+        var codec = prefs.KeepH264 ? StreamCodec.H264 : StreamCodec.Hevc;
+        var active = prefs.Profile(codec);
+        // An adaptive rate (possibly above the manual maximum) is never a saved slider choice.
+        // On first use seed the slider from the installed target, not the recommendation or a cap.
+        var target = prefs.AutomaticBandwidth ? null : user.Target;
+        if (firstLaunch) target ??= defaults?.Target;
+        var manual = target is >= TrayController.MinimumMbps and <= TrayController.MaximumMbps
+            ? (int)Math.Round(target.Value) : active.ManualMbps;
+        prefs.CodecTargetMbps = manual;
+        prefs.StoreProfile(codec, active with { Automatic = prefs.AutomaticBandwidth, ManualMbps = manual });
+        if (prefs.Av1Profile is null && auto.HasValue)
+        {
+            var av1 = StreamProfile.Default(StreamCodec.Av1);
+            prefs.Av1Profile = av1 with { Automatic = auto.Value, ManualMbps = firstLaunch ? manual : av1.ManualMbps };
+        }
     }
 
     public Task AutomaticWidthAsync() => Task.Run(() =>
@@ -142,17 +185,7 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
         WriteFileTarget(paths.Config, targetMbps);
     });
 
-    public static double? ReadFileTarget(string path)
-    {
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var document = JsonDocument.Parse(stream, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-            return document.RootElement.TryGetProperty("driver_vrlink", out var section) && section.ValueKind == JsonValueKind.Object &&
-                   section.TryGetProperty("targetBandwidth", out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : null;
-        }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return null; }
-    }
+    public static double? ReadFileTarget(string path) => ReadBandwidth(path)?.Target;
 
     /// <summary>Sets the streaming target in SteamVR's settings file, keeping every other key. Only for use while SteamVR is closed.</summary>
     public static void WriteFileTarget(string path, int targetMbps) =>

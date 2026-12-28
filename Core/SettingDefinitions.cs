@@ -17,10 +17,10 @@ public static class SettingDefinitions
                 {
                     Key = "targetBandwidth",
                     DisplayName = "Target Bandwidth",
-                    Description = "Requested video target. The driver may cap this; the tested override raises its ceiling to 500 Mbps. Actual bitrate varies with the scene.",
+                    Description = "Manual target in 1 Mbps steps. Auto lets Steam Link choose the rate within the installed driver and codec limits.",
                     Unit = "Mbps",
                     ControlType = ControlType.Slider,
-                    Minimum = 25, Maximum = 500, StepFrequency = 5,
+                    Minimum = 25, Maximum = 500, StepFrequency = 1,
                     StoreAsFloat = true
                 },
                 new SettingItem
