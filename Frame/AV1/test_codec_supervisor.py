@@ -1,5 +1,5 @@
 """Pure contract tests; never controls a real Frame or SteamVR process."""
-import json,os,pathlib,queue,sys,tempfile,threading,unittest,uuid
+import io,json,os,pathlib,queue,sys,tempfile,threading,unittest,uuid
 from unittest.mock import MagicMock,Mock,patch
 import codec_supervisor as service
 class CodecProtocolTests(unittest.TestCase):
@@ -26,6 +26,17 @@ class CodecProtocolTests(unittest.TestCase):
   instance.root_startup_noise=0
   instance.root_stderr_categories=set(categories);instance.root_stderr_lock=threading.Lock();instance.root_stderr_thread=None
   return instance
+ def test_root_stdin_uses_lf_on_windows(self):
+  raw=io.BytesIO()
+  with io.TextIOWrapper(raw,encoding='utf-8',newline='\r\n') as pipe:
+   service.configure_root_input(pipe)
+   pipe.write('example\n');pipe.flush()
+   self.assertEqual(raw.getvalue(),b'example\n')
+ def test_root_action_reports_remote_error_with_action(self):
+  instance=self.root_reader(['{"ok":false,"error":"Invalid nonblank JSON request"}\n'])
+  instance.root=Mock()
+  with self.assertRaisesRegex(RuntimeError,'Frame inventory rejected: Invalid nonblank JSON request'):
+   instance.action('inventory')
  def test_root_greeting_ignores_blank_and_banner(self):
   instance=self.root_reader(['\n','Welcome to SteamOS\n','  \r\n','{"root_ready":true,"stock_driver_path":true}\n'])
   self.assertEqual(instance.root_receive(1,greeting=True),{'root_ready':True,'stock_driver_path':True})
@@ -199,5 +210,6 @@ class SessionLifecycleTests(unittest.TestCase):
    instance.recover()
   stop.assert_not_called();save.assert_not_called();start.assert_not_called()
 if __name__=='__main__':unittest.main()
+
 
 

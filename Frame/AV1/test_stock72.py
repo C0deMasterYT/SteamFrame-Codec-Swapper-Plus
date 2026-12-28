@@ -1,4 +1,5 @@
 """Stock 7.2 regression tests; no ioctls, real mount or module operation."""
+import json
 import pathlib
 import struct
 import tempfile
@@ -9,6 +10,43 @@ from stock72 import root_stock72 as stock
 
 
 class Stock72Tests(unittest.TestCase):
+    def test_leftover_sudo_newline_and_buffered_request(self):
+        reader = stock.RequestReader(7)
+        chunk = b'\n\r\n {"action":"inventory"}\n{"action":"prepare"}\n'
+        with patch.object(stock.select, 'select', return_value=([7], [], [])) as ready, \
+             patch.object(stock.os, 'read', return_value=chunk) as read:
+            self.assertEqual(json.loads(reader.read(1)), {'action': 'inventory'})
+            self.assertEqual(json.loads(reader.read(1)), {'action': 'prepare'})
+            ready.assert_called_once()
+            read.assert_called_once()
+
+    def test_partial_request_then_timeout_or_completion(self):
+        reader = stock.RequestReader(7)
+        with patch.object(stock.select, 'select', side_effect=[([7], [], []), ([], [], []), ([7], [], [])]), \
+             patch.object(stock.os, 'read', side_effect=[b'{"action":', b'"inventory"}\n']):
+            self.assertEqual(reader.read(1), b'')
+            self.assertEqual(json.loads(reader.read(1)), {'action': 'inventory'})
+
+    def test_request_reader_refuses_oversized_lines(self):
+        reader = stock.RequestReader(7)
+        with patch.object(stock.select, 'select', return_value=([7], [], [])), \
+             patch.object(stock.os, 'read', return_value=b'x' * 4096):
+            with self.assertRaisesRegex(RuntimeError, 'Oversized request'):
+                reader.read(1)
+
+    def test_request_reader_eof_is_not_blank_line(self):
+        reader = stock.RequestReader(7)
+        with patch.object(stock.select, 'select', return_value=([7], [], [])), \
+             patch.object(stock.os, 'read', side_effect=[b'\n', b'']):
+            self.assertIsNone(reader.read(1))
+
+    def test_request_reader_rejects_unterminated_eof(self):
+        reader = stock.RequestReader(7)
+        with patch.object(stock.select, 'select', return_value=([7], [], [])), \
+             patch.object(stock.os, 'read', side_effect=[b'{"action":', b'']):
+            with self.assertRaisesRegex(RuntimeError, 'Unterminated request'):
+                reader.read(1)
+
     def test_patch_is_exact_and_rejects_modified_input(self):
         data = bytearray(0x36000)
         data[:6] = b'\x7fELF\x02\x01'
@@ -138,4 +176,5 @@ class Stock72Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 

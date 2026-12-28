@@ -265,6 +265,43 @@ class Session:
             self.directory = self.source = None
 
 
+
+class RequestReader:
+    """Bounded LF-delimited input, bypassing TextIO read-ahead after sudo."""
+    def __init__(self, fd):
+        self.fd = fd
+        self.buffer = bytearray()
+
+    def read(self, timeout):
+        """Return one nonblank line, b'' on timeout, or None on EOF."""
+        deadline = time.monotonic() + timeout
+        while True:
+            newline = self.buffer.find(b'\n')
+            if newline >= 0:
+                if newline + 1 > 4096:
+                    raise RuntimeError('Oversized request')
+                line = bytes(self.buffer[:newline + 1])
+                del self.buffer[:newline + 1]
+                # sudo's password reader stops at CR or LF. Ignore a leftover
+                # newline or other whitespace instead of emitting a JSON error.
+                if line.strip():
+                    return line
+                continue
+            if len(self.buffer) >= 4096:
+                raise RuntimeError('Oversized request')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return b''
+            ready, _, _ = select.select([self.fd], [], [], remaining)
+            if not ready:
+                return b''
+            block = os.read(self.fd, 4096)
+            if not block:
+                if self.buffer:
+                    raise RuntimeError('Unterminated request at EOF')
+                return None
+            self.buffer.extend(block)
+
 def main():
     import fcntl
     if os.geteuid() != 0:
@@ -287,23 +324,25 @@ def main():
         print(json.dumps({'root_ready': True, 'stock_driver_path': True}), flush=True)
         try:
             deadline = time.monotonic() + 7200
+            reader = RequestReader(sys.stdin.fileno())
             while time.monotonic() < deadline:
-                ready, _, _ = select.select([sys.stdin], [], [], min(10, max(0, deadline - time.monotonic())))
-                if not ready:
-                    continue
-                line = sys.stdin.readline(4097)
-                if not line:
+                line = reader.read(min(10, max(0, deadline - time.monotonic())))
+                if line is None:
                     break
-                if len(line) > 4096:
-                    raise RuntimeError('Oversized request')
+                if not line:
+                    continue
                 try:
-                    request = json.loads(line)
+                    request = json.loads(line.decode('utf-8'))
+                    if not isinstance(request, dict) or set(request) != {'action'} or not isinstance(request['action'], str):
+                        raise ValueError('Invalid action request')
                     action = request['action']
                     if action == 'close':
                         break
                     if action not in actions:
                         raise ValueError('Unknown stock trial action')
                     response = {'ok': True, 'result': actions[action]()}
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    response = {'ok': False, 'error': 'Invalid nonblank JSON request'}
                 except Exception as error:
                     response = {'ok': False, 'error': type(error).__name__ + ': ' + str(error)}
                 print(json.dumps(response), flush=True)
@@ -315,4 +354,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

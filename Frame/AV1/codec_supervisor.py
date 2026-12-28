@@ -80,6 +80,9 @@ def atomic_json(path,value):
     if attempt==9:raise
     time.sleep(.02)
  finally:temporary.unlink(missing_ok=True)
+def configure_root_input(pipe):
+ """SSH/sudo and the root helper share stdin; send LF, never Windows CRLF."""
+ pipe.reconfigure(newline='\n')
 def root_stderr_category(line):
  """Classify known SSH/sudo/helper errors without recording remote text or credentials."""
  value=line.casefold()
@@ -136,7 +139,7 @@ class Supervisor:
   self.experimental=False;self.restart_on_close=True
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'lf-stdin-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -210,7 +213,7 @@ class Supervisor:
   try:self.root.stdin.write(json.dumps({'action':name})+'\n');self.root.stdin.flush()
   except (OSError,ValueError):raise RuntimeError('Frame administrator input pipe closed.'+self.root_error_context()) from None
   response=self.root_receive()
-  if response.get('ok') is not True:raise RuntimeError(response.get('error','Frame rejected codec operation.'))
+  if response.get('ok') is not True:raise RuntimeError('Frame '+name+' rejected: '+str(response.get('error','Frame rejected codec operation.')))
   return response['result']
  def authenticate(self,password):
   self.phase='Frame staging and authentication'
@@ -230,6 +233,7 @@ class Supervisor:
   self.root_started=time.monotonic()
   self.root=subprocess.Popen([str(self.ssh),'-T',*self.options,'steamos@10.35.78.1',root_command],
    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
+  configure_root_input(self.root.stdin)
   def replies():
    try:
     for line in self.root.stdout:self.root_replies.put(line)
@@ -245,12 +249,15 @@ class Supervisor:
   try:self.root.stdin.write(password+'\n');self.root.stdin.flush()
   except (OSError,ValueError):raise RuntimeError('Frame administrator password input pipe closed.'+self.root_error_context()) from None
   finally:password=None
+  self.phase='Frame administrator handshake'
   greeting=self.root_receive(15,greeting=True)
   if greeting.get('root_ready') is not True or bool(greeting.get('stock_driver_path'))!=self.stock72:raise RuntimeError('Frame administrator session did not match the packaged trial.')
+  self.phase='Frame stock inventory'
   inventory=self.action('inventory')
   expected_stock='8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f' if self.stock72 else '31addef0c9553d3770b5570487699e96d70271d4073cd6c03b080fdee6ae2153'
   if inventory['current_driver']!='qcom-iris' or inventory['client_sha256']!=expected_stock or inventory['client_trial_active']:
    raise RuntimeError('Another codec trial is active. Restore it before starting this session.')
+  self.phase='Frame client preparation'
   self.action('prepare')
   self.authenticated=True
  def frame_rate(self,fps):
@@ -477,5 +484,6 @@ def main():
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+
 
 
