@@ -54,12 +54,23 @@ int main(int argc,char** argv){
   init.encodeWidth=init.maxEncodeWidth=init.darWidth=width;init.encodeHeight=init.maxEncodeHeight=init.darHeight=height;
   init.frameRateNum=fps;init.frameRateDen=1;init.enablePTD=1;init.encodeConfig=&config;init.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
   init.enableEncodeAsync=async?1u:0u;
+  if(stock72){
+   // Reproduce a HEVC caller that requests external ME hints. The bridge
+   // must disable them for AV1 because it does not forward HEVC hint data.
+   init.enableExternalMEHints=1;
+   init.maxMEHintCountsPerBlock[0].numCandsPerBlk16x16=1;
+   init.maxMEHintCountsPerBlock[0].numCandsPerBlk8x8=1;
+  }
+
   const auto original_init=init;const auto original_config=config;
   const auto initialized=api.nvEncInitializeEncoder(encoder,&init);
   if(initialized!=NV_ENC_SUCCESS)throw std::runtime_error(std::string("legacy initialize: ")+std::to_string(initialized)+"; "+api.nvEncGetLastErrorString(encoder));
   Av1BridgeStats accepted{sizeof(accepted),AV1_BRIDGE_STATS_VERSION};
   if(Av1GetLegacyBridgeStats(&accepted)||accepted.average_bps!=((fixed||stock72)?target:5000000u)||accepted.peak_bps!=((fixed||stock72)?target:6000000u))throw std::runtime_error("Accepted budget differs");
   if(memcmp(&init,&original_init,sizeof(init))||memcmp(&config,&original_config,sizeof(config)))throw std::runtime_error("Caller init/config changed");
+  if(stock72&&(!accepted.source_external_me_hints||accepted.effective_external_me_hints))
+   throw std::runtime_error("HEVC motion hints were not disabled at AV1 initialization");
+
   if(async){
    event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)throw std::runtime_error("Completion event failed");
    NV_ENC_EVENT_PARAMS registration{};registration.version=NV_ENC_EVENT_PARAMS_VER;registration.completionEvent=event;
@@ -82,6 +93,10 @@ int main(int argc,char** argv){
   uint16_t ivfWidth=static_cast<uint16_t>(width),ivfHeight=static_cast<uint16_t>(height);uint32_t rate=fps,scale=1,count=120;
   memcpy(header.data()+12,&ivfWidth,2);memcpy(header.data()+14,&ivfHeight,2);memcpy(header.data()+16,&rate,4);memcpy(header.data()+20,&scale,4);memcpy(header.data()+24,&count,4);if(!h264)file.write(reinterpret_cast<char*>(header.data()),32);
   std::vector<int8_t> map(((width+31)/32)*((height+31)/32),8);map[map.size()-(width+31)/32]=0;
+  // Buffers of the legacy HEVC layout are intentionally not interpreted
+  // as AV1 superblock motion hints by the translator.
+  std::vector<NVENC_EXTERNAL_ME_HINT> hevc_hints(stock72?((width+15)/16)*((height+15)/16)*5:0);
+
   for(uint64_t i=0;i<120;++i){
    if(stock72){
     // Mirror measured-rate reconfigure requests before each live frame,
@@ -101,6 +116,14 @@ int main(int argc,char** argv){
    picture.pictureStruct=NV_ENC_PIC_STRUCT_FRAME;picture.outputBitstream=output;picture.frameIdx=uint32_t(i);picture.inputTimeStamp=i*1000000/fps;
    picture.completionEvent=event;
    picture.qpDeltaMap=map.data();picture.qpDeltaMapSize=uint32_t(map.size());if(!i)picture.encodePicFlags=NV_ENC_PIC_FLAG_FORCEIDR|NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+   if(stock72){
+    picture.meExternalHints=hevc_hints.data();
+    picture.meHintCountsPerBlock[0]=init.maxMEHintCountsPerBlock[0];
+    // Live failure had flags=4 (output sequence/picture headers) on a
+    // noninitial frame, so exercise the same request in the smoke test.
+    if(i)picture.encodePicFlags=NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+   }
+
    const auto original=guarded;check(api.nvEncEncodePicture(encoder,&picture),"legacy encode");
    if(memcmp(&guarded,&original,sizeof(guarded)))throw std::runtime_error("Picture/canaries changed");
    if(async&&WaitForSingleObject(event,2000)!=WAIT_OBJECT_0)throw std::runtime_error("Async completion did not signal");
@@ -128,7 +151,10 @@ int main(int argc,char** argv){
    throw std::runtime_error("Measured-throughput reconfigure did not preserve nominal cadence");
   if(stock72&&(!completed.reconfigure_skips||!completed.reconfigure_driver_calls||completed.reconfigure_skips+completed.reconfigure_driver_calls!=120))
    throw std::runtime_error("Stock72 repeated and changed reconfigure paths were not both exercised");
-  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":120,\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
+  if(stock72&&(!completed.reconfigure_source_external_me_hints||completed.reconfigure_effective_external_me_hints))
+   throw std::runtime_error("Legacy ME hints leaked through reconfiguration");
+
+  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":120,\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"source_external_me_hints\":"<<completed.source_external_me_hints<<",\"effective_external_me_hints\":"<<completed.effective_external_me_hints<<",\"reconfigure_source_external_me_hints\":"<<completed.reconfigure_source_external_me_hints<<",\"reconfigure_effective_external_me_hints\":"<<completed.reconfigure_effective_external_me_hints<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
   return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<"\n";
   Av1BridgeStats failed{sizeof(failed),AV1_BRIDGE_STATS_VERSION};

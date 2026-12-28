@@ -17,7 +17,7 @@ typedef struct Av1TrialConfig {
 } Av1TrialConfig;
 typedef struct Av1TrialIdentity { uint32_t size,version,codec,fps,average_bps,peak_bps; } Av1TrialIdentity;
 AV1_API int AV1_CALL Av1GetLegacyIdentity(Av1TrialIdentity*);
-#define AV1_BRIDGE_STATS_VERSION 2u
+#define AV1_BRIDGE_STATS_VERSION 3u
 typedef struct Av1BridgeStats {
  uint32_t size,version;
  uint64_t tables,opens,initializes,encodes,locks,bytes,errors,reconfigures;
@@ -29,6 +29,8 @@ typedef struct Av1BridgeStats {
           failure_buffer_format,failure_source_map_entries,failure_translated_map_entries,
           failure_rate_num,failure_rate_den,failure_reset,failure_force_idr;
  char failure_api[48],failure_detail[256];
+ uint32_t source_external_me_hints,effective_external_me_hints,
+          reconfigure_source_external_me_hints,reconfigure_effective_external_me_hints;
 } Av1BridgeStats;
 AV1_API int AV1_CALL Av1GetLegacyBridgeStats(Av1BridgeStats*);
 #ifdef __cplusplus

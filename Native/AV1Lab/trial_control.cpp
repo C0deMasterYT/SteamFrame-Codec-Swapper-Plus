@@ -104,7 +104,10 @@ int wmain(int argc,wchar_t** argv){
     <<",\"failure_flags\":"<<stats.failure_flags<<",\"failure_frame_index\":"<<stats.failure_frame_index<<",\"failure_buffer_format\":"<<stats.failure_buffer_format
     <<",\"failure_source_map_entries\":"<<stats.failure_source_map_entries<<",\"failure_translated_map_entries\":"<<stats.failure_translated_map_entries
     <<",\"failure_rate_num\":"<<stats.failure_rate_num<<",\"failure_rate_den\":"<<stats.failure_rate_den
-    <<",\"failure_reset\":"<<stats.failure_reset<<",\"failure_force_idr\":"<<stats.failure_force_idr<<"}\n";
+    <<",\"failure_reset\":"<<stats.failure_reset<<",\"failure_force_idr\":"<<stats.failure_force_idr
+    <<",\"source_external_me_hints\":"<<stats.source_external_me_hints<<",\"effective_external_me_hints\":"<<stats.effective_external_me_hints
+    <<",\"reconfigure_source_external_me_hints\":"<<stats.reconfigure_source_external_me_hints
+    <<",\"reconfigure_effective_external_me_hints\":"<<stats.reconfigure_effective_external_me_hints<<"}\n";
   }else{Remote argument(process.value,sizeof(config));if(action==L"install")write(process.value,argument,&config,sizeof(config));result=call(process.value,address,action==L"install"?&argument:nullptr);std::cout<<"{\"pid\":"<<pid<<",\"action\":\""<<(action==L"install"?"install":"remove")<<"\",\"code\":"<<result<<"}\n";}
   FreeLibrary(local);return result?1:0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

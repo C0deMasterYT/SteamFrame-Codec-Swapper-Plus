@@ -139,6 +139,17 @@ bool configure(void* encoder,const NV_ENC_INITIALIZE_PARAMS& source,NV_ENC_INITI
  init.version=NV_ENC_INITIALIZE_PARAMS_VER;config.version=NV_ENC_CONFIG_VER;
  init.encodeGUID=codec_guid();init.presetGUID=NV_ENC_PRESET_P2_GUID;
  init.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;init.enablePTD=1;init.enableMEOnlyMode=0;
+ // The legacy HEVC caller may enable external motion-estimation hints
+ // and supply 16x16/8x8 candidates. AV1 expects a different superblock
+ // hint representation, and our picture translation deliberately does
+ // not forward the HEVC hint buffers. Disable the matching initialization
+ // flag and zero all candidate counts on both init and reconfigure.
+ // Leave the independently tested H.264 route unchanged.
+ if(requested_codec==1){
+  init.enableExternalMEHints=0;
+  memset(init.maxMEHintCountsPerBlock,0,sizeof(init.maxMEHintCountsPerBlock));
+ }
+
  init.encodeConfig=&config;config.profileGUID=requested_codec==2?NV_ENC_H264_PROFILE_HIGH_GUID:NV_ENC_AV1_PROFILE_MAIN_GUID;
  config.frameIntervalP=1;config.gopLength=requested_fps;
  auto& rc=config.rcParams;rc.version=NV_ENC_RC_PARAMS_VER;rc.rateControlMode=NV_ENC_PARAMS_RC_VBR;
@@ -174,7 +185,7 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
  {std::lock_guard<std::mutex> lock(mutex);++stats.initialize_attempts;
   stats.width=source->encodeWidth;stats.height=source->encodeHeight;
   stats.source_fps_num=source->frameRateNum;stats.source_fps_den=source->frameRateDen;
-  stats.source_async=source->enableEncodeAsync;}
+  stats.source_async=source->enableEncodeAsync;stats.source_external_me_hints=source->enableExternalMEHints;}
  NV_ENC_INITIALIZE_PARAMS copy{};NV_ENC_CONFIG config{};
  if(!configure(encoder,*source,copy,config)){
   std::lock_guard<std::mutex> lock(mutex);stats.initialize_status=NV_ENC_ERR_INVALID_PARAM;
@@ -182,6 +193,7 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
   failure_locked(encoder,"bridge_initialize",NV_ENC_ERR_INVALID_PARAM,stats.initialize_error);
   return NV_ENC_ERR_INVALID_PARAM;
  }
+ {std::lock_guard<std::mutex> lock(mutex);stats.effective_external_me_hints=copy.enableExternalMEHints;}
  const auto status=api.nvEncInitializeEncoder(encoder,&copy);
  {std::lock_guard<std::mutex> lock(mutex);stats.last_status=status;
   stats.initialize_status=status;stats.initialize_error[0]=0;
@@ -213,6 +225,8 @@ NVENCSTATUS NVENCAPI reconfigure(void* encoder,NV_ENC_RECONFIGURE_PARAMS* source
  if(!configure(encoder,requested,copy.reInitEncodeParams,config))
   return reject(NV_ENC_ERR_INVALID_PARAM,"Normalized encoder configuration rejected by bridge");
  std::lock_guard<std::mutex> lock(mutex);
+ stats.reconfigure_source_external_me_hints=source->reInitEncodeParams.enableExternalMEHints;
+ stats.reconfigure_effective_external_me_hints=copy.reInitEncodeParams.enableExternalMEHints;
  auto found=sessions.find(encoder);
  if(found==sessions.end()){++stats.reconfigure_errors;failure_locked(encoder,"bridge_reconfigure",NV_ENC_ERR_INVALID_ENCODERDEVICE,"Encoder session disappeared",nullptr,0,source);return NV_ENC_ERR_INVALID_ENCODERDEVICE;}
  // SteamVR sends a throughput update before almost every frame. AV1 need

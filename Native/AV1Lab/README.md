@@ -71,7 +71,7 @@ After running `Native/AV1Lab/build.ps1`, run these from the repository root with
 .\artifacts\AV1Lab\backend\legacy_gpu_test.exe async stock72-bgra 90
 ```
 
-Each submits 120 asynchronous AV1 frames at 1024x4096, nominal 90 FPS, using a 100 Mbps ceiling, NV12 or BGRA input, the translated HEVC QP map, and per-frame measured-throughput reconfiguration requests with real bitrate changes. They run without injection or any Frame changes. The test is not a paced throughput or VR presentation guarantee. The first failing NVENC API, immediate driver diagnostic, and relevant frame/map fields are reported; identical effective reconfigure requests are skipped without suppressing real changes or forced IDRs.
+Each submits 120 asynchronous AV1 frames at 1024x4096, nominal 90 FPS, using a 100 Mbps ceiling, NV12 or BGRA input, the translated HEVC QP map, and per-frame measured-throughput reconfiguration requests with real bitrate changes. They also deliberately request legacy HEVC external motion hints and sequence-header output on subsequent pictures. The AV1 translator must disable the hint flag and candidate counts at initialization and reconfiguration, since it does not forward the HEVC-specific hint buffers. They run without injection or any Frame changes. The test is not a paced throughput or VR presentation guarantee. The first failing NVENC API, immediate driver diagnostic, and relevant frame/map fields are reported; identical effective reconfigure requests are skipped without suppressing real changes or forced IDRs.
 ## Known constraints
 
 - The backend's average/peak budget and AV1 level are validated independently; the configured target is not a guaranteed delivered bitrate.
