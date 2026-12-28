@@ -1,0 +1,233 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using SteamFrame.Core;
+
+namespace CodecSwapper;
+
+public sealed record ProfileView(StreamCodec Active, StreamCodec Selected, StreamProfile Profile, StreamProfile Saved,
+    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width)
+{
+    public bool EncoderChanged => Profile.RateControl != Saved.RateControl || Profile.Preset != Saved.Preset ||
+        Profile.VbvFrames != Saved.VbvFrames || Profile.MultiPass != Saved.MultiPass;
+    public bool LinksChanged => Profile.MultipleLinks.HasValue && Profile.MultipleLinks != Saved.MultipleLinks;
+    public bool FullRestart => Active == StreamCodec.Av1 || Selected == StreamCodec.Av1;
+    public bool Restart => FullRestart || Selected != Active || LinksChanged || (Selected == StreamCodec.H264 && EncoderChanged);
+    public bool CanApply => !Busy && !Blocked && Profile.Valid && (Selected != StreamCodec.Av1 || Av1Available) &&
+        (Selected != Active || Profile != Saved);
+    public string ActionLabel => !Restart ? "Apply" : FullRestart ? "Restart SteamVR" : "Restart stream";
+}
+
+public sealed record ProfileControl(string Key, int Value, Rectangle Bounds, string Text, bool Active, bool Enabled);
+
+/// <summary>Shared layout and hit testing for desktop pixels and dashboard mouse events.</summary>
+public static class ProfilePanel
+{
+    public const int W = 1060, H = 850;
+    private const int Left = 258, Right = W - 38;
+    public static string Name(StreamCodec codec) => codec switch { StreamCodec.H264 => "H.264", StreamCodec.Av1 => "AV1", _ => "HEVC" };
+    public static StreamProfile Change(ProfileView v, string key, int value)
+    {
+        var p = v.Profile;
+        return key switch
+        {
+            "auto" => p with { Automatic = value == 1 },
+            "slider" when !p.Automatic => p with { ManualMbps = Math.Clamp(value, 25, 500) },
+            "step" when !p.Automatic => p with { ManualMbps = Math.Clamp(p.ManualMbps + Math.Sign(value), 25, 500) },
+            "links" => p with { MultipleLinks = value < 0 ? null : value == 1 },
+            "rate" => p with { RateControl = value == 1 ? "cbr" : "vbr" },
+            "preset" => p with { Preset = value },
+            "vbv" => p with { VbvFrames = Math.Clamp(p.VbvFrames + Math.Sign(value), 1, 16) },
+            "passes" => p with { MultiPass = value },
+            "depth" when v.Selected == StreamCodec.Av1 => p with { OutputDepth = value },
+            "gop" when v.Selected == StreamCodec.Av1 => p with { GopSeconds = value },
+            "reset" => StreamProfile.Default(v.Selected),
+            _ => p
+        };
+    }
+
+    public static List<ProfileControl> Controls(ProfileView v)
+    {
+        List<ProfileControl> result = [];
+        var p = v.Profile;
+        var enabled = !v.Busy && !v.Blocked;
+        void Row(int y, string key, int selected, string[] labels, int offset = 0, int x = Left, int right = Right)
+        {
+            var span = (right - x + 8) / labels.Length;
+            for (int i = 0; i < labels.Length; ++i)
+                result.Add(new(key, i + offset, new(x + i * span, y, span - 8, 48), labels[i], selected == i + offset, enabled));
+        }
+        Row(94, "codec", (int)v.Selected, ["HEVC", "H.264", "AV1"]);
+        Row(154, "auto", p.Automatic ? 1 : 0, ["Manual", "Auto · Steam Link"]);
+        result.Add(new("step", -1, new(Left, 214, 62, 48), "−", false, enabled && !p.Automatic));
+        result.Add(new("slider", p.ManualMbps, new(Left + 74, 214, Right - Left - 148, 48), "", false, enabled && !p.Automatic));
+        result.Add(new("step", 1, new(Right - 62, 214, 62, 48), "+", false, enabled && !p.Automatic));
+        Row(274, "links", p.MultipleLinks is bool b ? b ? 1 : 0 : -1, ["Follow Steam Link", "Off", "Allow"], -1);
+        Row(350, "rate", p.RateControl == "cbr" ? 1 : 0, ["VBR", "CBR"]);
+        Row(410, "preset", p.Preset, ["P1", "P2", "P3", "P4", "P5", "P6", "P7"], 1);
+        result.Add(new("vbv", -1, new(Left, 470, 76, 48), "−", false, enabled && p.VbvFrames > 1));
+        result.Add(new("vbv", 1, new(Left + 220, 470, 76, 48), "+", false, enabled && p.VbvFrames < 16));
+        Row(470, "passes", p.MultiPass, ["Off", "¼ res", "Full"], 0, 691);
+        if (v.Selected == StreamCodec.Av1)
+        {
+            Row(530, "depth", p.OutputDepth == 10 ? 1 : 0, ["8-bit", "10-bit"], 0, Left, 556);
+            Row(530, "gop", p.GopSeconds, ["1 s", "2 s", "3 s"], 1, 691);
+        }
+        else if (v.Active == v.Selected && v.Width > 0)
+        {
+            foreach (var dir in new[] { -1, 1 })
+            {
+                var width = v.Width + dir * StreamWidth.Step;
+                var max = v.Selected == StreamCodec.H264 ? StreamWidth.H264Limit : StreamWidth.Maximum;
+                result.Add(new("width", width, new(dir < 0 ? Left : Left + 220, 530, 76, 48), dir < 0 ? "−" : "+", false,
+                    enabled && width >= StreamWidth.Minimum && width <= max));
+            }
+        }
+        result.Add(new("reset", 0, new(38, 764, 176, 58), "Defaults", false, enabled));
+        result.Add(new("discard", 0, new(232, 764, 176, 58), "Discard", false, !v.Busy));
+        result.Add(new("later", 0, new(426, 764, 176, 58), "Later", false, !v.Busy));
+        result.Add(new(v.Restart ? "restart" : "apply", 0, new(628, 764, 394, 58), v.Busy ? "Please wait…" : v.ActionLabel, true, v.CanApply));
+        return result;
+    }
+
+    public static int Slider(Rectangle rect, int x) =>
+        25 + (int)Math.Round(475 * Math.Clamp((x - rect.Left - 12.0) / (rect.Width - 24), 0, 1));
+
+    public static void Activate(ProfileControl control, int x, Action<string, int> send)
+    {
+        if (!control.Enabled) return;
+        var value = control.Key switch
+        {
+            "depth" => control.Value == 0 ? 8 : 10,
+            "slider" => Slider(control.Bounds, x),
+            _ => control.Value
+        };
+        send(control.Key, value);
+    }
+
+    public static Bitmap Render(ProfileView v, Point pointer)
+    {
+        var bitmap = new Bitmap(W, H);
+        using var g = Graphics.FromImage(bitmap);
+        g.Clear(Color.FromArgb(15, 24, 35));
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var title = new Font("Segoe UI", 32, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var body = new Font("Segoe UI", 23, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var small = new Font("Segoe UI", 20, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var normal = new SolidBrush(Color.FromArgb(42, 60, 80));
+        using var muted = new SolidBrush(Color.FromArgb(159, 181, 202));
+        using var active = new SolidBrush(Color.FromArgb(81, 219, 208));
+        using var hot = new SolidBrush(Color.FromArgb(69, 99, 128));
+        using var warning = new SolidBrush(Color.FromArgb(255, 207, 131));
+        using var centered = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var clipped = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
+        var p = v.Profile;
+        var av1 = v.Selected == StreamCodec.Av1;
+        g.DrawString("Codec Swapper", title, Brushes.White, 34, 23);
+        var state = v.Blocked ? "Check recovery" : "Selected  " + Name(v.Active);
+        g.DrawString(state, body, active, 354, 31);
+        g.DrawString(v.DriverCap is int cap ? $"Driver limit  {cap:N0} Mbps" : "Driver limit  ·  unverified", small, muted, 748, 34);
+        g.FillRectangle(normal, 38, 75, 984, 2);
+        g.FillRectangle(normal, 38, 335, 984, 2);
+        void Label(int y, string label, int x = 36) => g.DrawString(label, body, Brushes.White, x, y + 8);
+        Label(94, "Video codec"); Label(154, "Bitrate");
+        Label(214, p.Automatic ? "Automatic" : $"{p.ManualMbps} Mbps");
+        Label(274, "Multi-link"); Label(350, "Rate control"); Label(410, "NVENC preset");
+        Label(470, "VBV buffer"); Label(470, $"{p.VbvFrames} frames", 351); Label(470, "Multipass", 565);
+        if (av1) { Label(530, "AV1 output"); Label(530, "GOP", 565); }
+        else
+        {
+            Label(530, "Stream width");
+            if (v.Width > 0 && v.Selected == v.Active) Label(530, $"{v.Width} px", 351);
+            else Label(530, "Use Steam Link or switch codec first", Left);
+        }
+        foreach (var c in Controls(v))
+        {
+            var r = c.Bounds;
+            if (c.Key == "slider")
+            {
+                if (p.Automatic)
+                {
+                    g.DrawString($"Steam Link adapts  ·  manual value saved at {p.ManualMbps} Mbps", small, muted, r, centered);
+                    continue;
+                }
+                int pixels = (int)Math.Round((r.Width - 24) * (p.ManualMbps - 25) / 475.0);
+                g.FillRectangle(normal, r.X + 12, r.Y + 20, r.Width - 24, 8);
+                g.FillRectangle(active, r.X + 12, r.Y + 20, pixels, 8);
+                g.FillEllipse(active, r.X + pixels, r.Y + 12, 24, 24);
+                continue;
+            }
+            var fill = !c.Enabled ? normal : c.Active ? active : r.Contains(pointer) ? hot : normal;
+            g.FillRectangle(fill, r);
+            if (c.Enabled && r.Contains(pointer)) g.DrawRectangle(Pens.White, r);
+            g.DrawString(c.Text, body, !c.Enabled ? muted : c.Active ? Brushes.Black : Brushes.White, r, centered);
+        }
+        var info = av1 ? $"AV1 Main · 8-bit input · 90 Hz · 1024 × 4096 · encoder ceiling {p.Av1Budget} Mbps"
+            : v.Selected == StreamCodec.H264 ? "H.264 · 500 Mbps encoder ceiling · up to 1024 px per region"
+            : "HEVC · Steam Link manages the connection. Encoder options require the Codec Swapper driver.";
+        if (av1 && !v.Av1Available) info = "AV1 requires the stock 7.2 package. HEVC and H.264 remain available.";
+        g.DrawString(info, small, muted, 36, 598);
+        var explanation = v.FullRestart ? "Restarting SteamVR can close a game. AV1 needs dongle SSH and a password on the PC."
+            : v.Restart ? "Restarting the stream briefly disconnects the headset." : "Steam Link chooses the active links. Manual range is 25–500 Mbps.";
+        g.DrawString(explanation, small, v.Restart ? warning : muted, 36, 634);
+        g.DrawString(v.Notice, small, warning, new RectangleF(36, 677, 984, 72), clipped);
+        return bitmap;
+    }
+}
+
+internal sealed class ProfileWindow : Form
+{
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
+    public ProfileWindow(Func<ProfileView> read, Action<string, int> send)
+    {
+        Text = "Codec Swapper • Stream settings";
+        DoubleBuffered = true;
+        StartPosition = FormStartPosition.CenterScreen;
+        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1200, 900);
+        float scale = Math.Min(1f, Math.Min((area.Height - 90f) / ProfilePanel.H, (area.Width - 40f) / ProfilePanel.W));
+        ClientSize = new Size((int)(ProfilePanel.W * scale), (int)(ProfilePanel.H * scale));
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        Point pointer = new(-1, -1);
+        ProfileControl? pressed = null;
+        Point Local(Point point) => new(point.X * ProfilePanel.W / ClientSize.Width, point.Y * ProfilePanel.H / ClientSize.Height);
+        ProfileView? last = null;
+        Paint += (_, e) =>
+        {
+            using var frame = ProfilePanel.Render(last = read(), pointer);
+            e.Graphics.DrawImage(frame, ClientRectangle);
+        };
+        MouseMove += (_, e) =>
+        {
+            pointer = Local(e.Location);
+            if (pressed is { Key: "slider" }) ProfilePanel.Activate(pressed, pointer.X, send);
+            Invalidate();
+        };
+        MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                pressed = ProfilePanel.Controls(read()).Find(c => c.Bounds.Contains(Local(e.Location)));
+        };
+        MouseUp += (_, e) =>
+        {
+            var at = Local(e.Location);
+            if (pressed != null && (pressed.Key == "slider" || pressed.Bounds.Contains(at)))
+                ProfilePanel.Activate(pressed, at.X, send);
+            pressed = null;
+        };
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) Hide();
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) send("step", e.KeyCode == Keys.Left ? -1 : 1);
+        };
+        _timer.Tick += (_, _) => { if (last != read()) Invalidate(); };
+        VisibleChanged += (_, _) => _timer.Enabled = Visible;
+        _timer.Start();
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _timer.Dispose();
+        base.Dispose(disposing);
+    }
+}

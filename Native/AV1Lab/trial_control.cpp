@@ -43,10 +43,10 @@ void write(HANDLE process,Remote& buffer,const void* data,size_t size){
 }
 int wmain(int argc,wchar_t** argv){
  try{
-  if(argc!=4&&argc!=7&&argc!=8&&argc!=9&&argc!=10&&argc!=11)throw std::runtime_error("Use trial_control PID DLL install|stats|identity|remove [average_bps peak_bps fixed_target [fps [codec [gop_seconds [output_bit_depth]]]]]");
+  if(argc!=4&&argc!=7&&argc!=8&&argc!=9&&argc!=10&&argc!=11&&argc!=15)throw std::runtime_error("Use trial_control PID DLL install|stats|identity|remove [average_bps peak_bps fixed_target [fps [codec [gop_seconds [output_bit_depth [preset vbv_frames multipass cbr]]]]]]");
   const auto pid=std::stoul(argv[1]);const auto path=std::filesystem::canonical(argv[2]).wstring();const std::wstring action=argv[3];
   if(action!=L"install"&&action!=L"stats"&&action!=L"remove"&&action!=L"identity")throw std::runtime_error("Unknown trial action");
-  Av1TrialConfig config{sizeof(config),AV1_TRIAL_CONFIG_VERSION,100000000,115000000,0,120,1,1,8};
+  Av1TrialConfig config{sizeof(config),AV1_TRIAL_CONFIG_VERSION,100000000,115000000,0,120,1,1,8,2,1,0,0};
   if(argc>=7){
    if(action!=L"install")throw std::runtime_error("Budget arguments require install");
    auto number=[](const wchar_t* input){size_t count=0;const auto value=std::stoull(input,&count);if(count!=wcslen(input)||value>UINT32_MAX)throw std::runtime_error("Invalid budget argument");return static_cast<uint32_t>(value);};
@@ -54,7 +54,12 @@ int wmain(int argc,wchar_t** argv){
    if(argc>=8)config.fps=number(argv[7]);
    if(argc>=9)config.codec=number(argv[8]);
    if(argc>=10)config.gop_seconds=number(argv[9]);
-   if(argc==11)config.output_bit_depth=number(argv[10]);
+   if(argc>=11)config.output_bit_depth=number(argv[10]);
+   if(argc==15){
+    config.preset=number(argv[11]);config.vbv_frames=number(argv[12]);config.multipass=number(argv[13]);config.cbr=number(argv[14]);
+    if(config.preset<1||config.preset>7||config.vbv_frames<1||config.vbv_frames>16||config.multipass>2||config.cbr>1)
+     throw std::runtime_error("Invalid encoder profile");
+   }
   }
   const auto average_limit=config.codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
   const auto peak_limit=config.codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
@@ -87,7 +92,8 @@ int wmain(int argc,wchar_t** argv){
    Av1TrialIdentity identity{sizeof(identity),AV1_TRIAL_IDENTITY_VERSION};Remote argument(process.value,sizeof(identity));write(process.value,argument,&identity,sizeof(identity));
    result=call(process.value,address,&argument);SIZE_T read=0;
    if(result||!ReadProcessMemory(process.value,argument.address,&identity,sizeof(identity),&read)||read!=sizeof(identity))throw std::runtime_error("Codec identity unavailable");
-   std::cout<<"{\"codec\":\""<<(identity.codec==1?"AV1":identity.codec==2?"H.264":"Unknown")<<"\",\"fps\":"<<identity.fps<<",\"average_bps\":"<<identity.average_bps<<",\"peak_bps\":"<<identity.peak_bps<<",\"gop_seconds\":"<<identity.gop_seconds<<",\"gop_frames\":"<<identity.gop_frames<<",\"input_bit_depth\":"<<identity.input_bit_depth<<",\"output_bit_depth\":"<<identity.output_bit_depth<<"}\n";
+   std::cout<<"{\"codec\":\""<<(identity.codec==1?"AV1":identity.codec==2?"H.264":"Unknown")<<"\",\"fps\":"<<identity.fps<<",\"average_bps\":"<<identity.average_bps<<",\"peak_bps\":"<<identity.peak_bps<<",\"gop_seconds\":"<<identity.gop_seconds<<",\"gop_frames\":"<<identity.gop_frames<<",\"input_bit_depth\":"<<identity.input_bit_depth<<",\"output_bit_depth\":"<<identity.output_bit_depth
+    <<",\"preset\":"<<identity.preset<<",\"vbv_frames\":"<<identity.vbv_frames<<",\"multipass\":"<<identity.multipass<<",\"cbr\":"<<identity.cbr<<"}\n";
   }else if(action==L"stats"){
    Av1BridgeStats stats{sizeof(stats),AV1_BRIDGE_STATS_VERSION};Remote argument(process.value,sizeof(stats));write(process.value,argument,&stats,sizeof(stats));
    result=call(process.value,address,&argument);SIZE_T read=0;

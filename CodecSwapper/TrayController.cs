@@ -104,7 +104,7 @@ public sealed class TrayController
             {
                 // Default (HEVC), with or without a session: the driver's hook sits in SteamVR and reads the saved options when SteamVR's own
                 // encoder is reconfigured, which a bitrate refresh makes it do without a restart.
-                if (_live is null || !_live.SteamVrRunning) return false;
+                if (_live is null || !_live.SteamVrRunning || _preferences.AutomaticBandwidth) return false;
                 var current = await _live.ReadTargetAsync();
                 await _live.ApplyAsync(current is double known && known >= MinimumMbps ? (int)Math.Round(known) : TargetMbps);
                 return true;
@@ -166,7 +166,7 @@ public sealed class TrayController
     /// </summary>
     private async Task FollowSteamVrAsync(CodecServiceStatus status, CancellationToken cancellationToken)
     {
-        if (_live is null || DateTime.UtcNow < _ownWriteUntil) return;
+        if (_preferences.AutomaticBandwidth || _live is null || DateTime.UtcNow < _ownWriteUntil) return;
         double? read;
         try { read = await _live.ReadTargetAsync(); }
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException) { return; }
@@ -314,7 +314,7 @@ public sealed class TrayController
             var steamVrRunning = _live?.SteamVrRunning ?? false;
             var alreadyApplied = status.Live && status.Keep && status.ActiveCodec == "H.264" && status.TargetMbps == request.TargetMbps && status.State is "ready" or "waiting";
             Publish(new(TrayState.Arming, "Switching to H.264…", TargetMbps));
-            await EnsureBitratePatchAsync(request.TargetMbps, confirmPatch, required: false);
+            if (!_preferences.AutomaticBandwidth) await EnsureBitratePatchAsync(request.TargetMbps, confirmPatch, required: false);
             var progress = new Progress<CodecServiceStatus>(s => Publish(Map(s)));
             CodecServiceStatus result;
             if (alreadyApplied) result = status;

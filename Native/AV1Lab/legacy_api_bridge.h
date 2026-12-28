@@ -15,12 +15,14 @@ AV1_API int AV1_CALL Av1ConfigureLegacyCodec(uint32_t codec); // 1 AV1, 2 H.264
 AV1_API int AV1_CALL Av1ConfigureLegacyGopSeconds(uint32_t seconds);
 AV1_API int AV1_CALL Av1ConfigureLegacyOutputDepth(uint32_t bit_depth);
 #define AV1_LEVEL61_HIGH_MAX_BPS 480000000u
-#define AV1_TRIAL_CONFIG_VERSION 5u
-#define AV1_TRIAL_IDENTITY_VERSION 3u
+#define AV1_TRIAL_CONFIG_VERSION 6u
+#define AV1_TRIAL_IDENTITY_VERSION 4u
 typedef struct Av1TrialConfig {
  uint32_t size,version,average_bps,peak_bps,fixed_target,fps,codec,gop_seconds,output_bit_depth;
+ uint32_t preset,vbv_frames,multipass,cbr;
 } Av1TrialConfig;
-typedef struct Av1TrialIdentity { uint32_t size,version,codec,fps,average_bps,peak_bps,gop_seconds,gop_frames,input_bit_depth,output_bit_depth; } Av1TrialIdentity;
+AV1_API int AV1_CALL Av1ConfigureEncoderOptions(const Av1TrialConfig* config);
+typedef struct Av1TrialIdentity { uint32_t size,version,codec,fps,average_bps,peak_bps,gop_seconds,gop_frames,input_bit_depth,output_bit_depth,preset,vbv_frames,multipass,cbr; } Av1TrialIdentity;
 AV1_API int AV1_CALL Av1GetLegacyIdentity(Av1TrialIdentity*);
 #define AV1_BRIDGE_STATS_VERSION 5u
 typedef struct Av1BridgeStats {

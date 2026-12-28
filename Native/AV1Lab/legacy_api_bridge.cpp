@@ -32,6 +32,12 @@ uint32_t requested_fps=120;
 uint32_t requested_gop_seconds=1;
 uint32_t requested_codec=1;
 uint32_t requested_output_depth=8;
+uint32_t encoder_preset=2,vbv_frames=1,multipass=0,cbr=0;
+GUID preset_guid(){
+ const GUID presets[]={NV_ENC_PRESET_P1_GUID,NV_ENC_PRESET_P2_GUID,NV_ENC_PRESET_P3_GUID,NV_ENC_PRESET_P4_GUID,
+                       NV_ENC_PRESET_P5_GUID,NV_ENC_PRESET_P6_GUID,NV_ENC_PRESET_P7_GUID};
+ return presets[encoder_preset-1];
+}
 bool valid_budget(uint32_t average,uint32_t peak){
  const uint32_t average_limit=requested_codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
  const uint32_t peak_limit=requested_codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
@@ -125,7 +131,7 @@ bool session_baseline(void* encoder,NV_ENC_CONFIG& output){
  {std::lock_guard<std::mutex> lock(mutex);auto found=sessions.find(encoder);
   if(found!=sessions.end()&&found->second.baseline_ready){output=found->second.baseline;return true;}}
  NV_ENC_PRESET_CONFIG baseline{};baseline.version=NV_ENC_PRESET_CONFIG_VER;baseline.presetCfg.version=NV_ENC_CONFIG_VER;
- if(api.nvEncGetEncodePresetConfigEx(encoder,codec_guid(),NV_ENC_PRESET_P2_GUID,
+ if(api.nvEncGetEncodePresetConfigEx(encoder,codec_guid(),preset_guid(),
     NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,&baseline)!=NV_ENC_SUCCESS)return false;
  output=baseline.presetCfg;
  std::lock_guard<std::mutex> lock(mutex);auto found=sessions.find(encoder);
@@ -140,7 +146,7 @@ bool configure(void* encoder,const NV_ENC_INITIALIZE_PARAMS& source,NV_ENC_INITI
  if(!session_baseline(encoder,baseline))return false;
  init=source;config=baseline;
  init.version=NV_ENC_INITIALIZE_PARAMS_VER;config.version=NV_ENC_CONFIG_VER;
- init.encodeGUID=codec_guid();init.presetGUID=NV_ENC_PRESET_P2_GUID;
+ init.encodeGUID=codec_guid();init.presetGUID=preset_guid();
  init.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;init.enablePTD=1;init.enableMEOnlyMode=0;
  // The legacy HEVC caller may enable external motion-estimation hints
  // and supply 16x16/8x8 candidates. AV1 expects a different superblock
@@ -155,14 +161,15 @@ bool configure(void* encoder,const NV_ENC_INITIALIZE_PARAMS& source,NV_ENC_INITI
 
  init.encodeConfig=&config;config.profileGUID=requested_codec==2?NV_ENC_H264_PROFILE_HIGH_GUID:NV_ENC_AV1_PROFILE_MAIN_GUID;
  config.frameIntervalP=1;config.gopLength=requested_fps*(requested_codec==1?requested_gop_seconds:1);
- auto& rc=config.rcParams;rc.version=NV_ENC_RC_PARAMS_VER;rc.rateControlMode=NV_ENC_PARAMS_RC_VBR;
+ auto& rc=config.rcParams;rc.version=NV_ENC_RC_PARAMS_VER;rc.rateControlMode=cbr?NV_ENC_PARAMS_RC_CBR:NV_ENC_PARAMS_RC_VBR;
  rc.averageBitRate=requested_fixed?requested_average:std::min(source.encodeConfig->rcParams.averageBitRate,requested_average);
  if(rc.averageBitRate<1000000)rc.averageBitRate=requested_average;
  rc.maxBitRate=requested_fixed?requested_peak:std::min(std::max(source.encodeConfig->rcParams.maxBitRate,rc.averageBitRate),requested_peak);
- rc.vbvBufferSize=rc.averageBitRate/requested_fps;rc.vbvInitialDelay=0;
+ if(cbr)rc.maxBitRate=rc.averageBitRate;
+ rc.vbvBufferSize=static_cast<uint32_t>(uint64_t(rc.averageBitRate)*vbv_frames/requested_fps);rc.vbvInitialDelay=0;
  rc.enableLookahead=0;rc.lookaheadDepth=0;rc.enableAQ=0;rc.enableTemporalAQ=0;
  rc.enableMinQP=0;rc.enableMaxQP=0;rc.enableInitialRCQP=0;
- rc.multiPass=NV_ENC_MULTI_PASS_DISABLED;rc.zeroReorderDelay=1;rc.qpMapMode=NV_ENC_QP_MAP_DELTA;
+ rc.multiPass=static_cast<NV_ENC_MULTI_PASS>(multipass);rc.zeroReorderDelay=1;rc.qpMapMode=NV_ENC_QP_MAP_DELTA;
  if(requested_codec==2){
   auto& h264=config.encodeCodecConfig.h264Config;
   h264.level=requested_average>200000000?NV_ENC_LEVEL_AUTOSELECT:NV_ENC_LEVEL_H264_52;
@@ -415,6 +422,7 @@ extern "C" int AV1_CALL Av1ConfigureLegacyCodec(uint32_t codec){
  if(codec!=1&&codec!=2)return -1;
  std::lock_guard<std::mutex> lock(mutex);
  if(!sessions.empty())return -2;
+ encoder_preset=2;vbv_frames=1;multipass=cbr=0;
  requested_codec=codec;requested_output_depth=8;return 0;
 }
 extern "C" int AV1_CALL Av1ConfigureLegacyGopSeconds(uint32_t seconds){
@@ -429,11 +437,19 @@ extern "C" int AV1_CALL Av1ConfigureLegacyOutputDepth(uint32_t bit_depth){
  if(!sessions.empty())return -2;
  requested_output_depth=bit_depth;return 0;
 }
+extern "C" int AV1_CALL Av1ConfigureEncoderOptions(const Av1TrialConfig* p){
+ if(!p||p->version!=AV1_TRIAL_CONFIG_VERSION||p->size!=sizeof(*p)||p->preset<1||p->preset>7||
+    p->vbv_frames<1||p->vbv_frames>16||p->multipass>2||p->cbr>1)return -1;
+ std::lock_guard<std::mutex> lock(mutex);
+ if(!sessions.empty())return -2;
+ if(requested_codec!=1&&(p->preset!=2||p->vbv_frames!=1||p->multipass||p->cbr))return -1;
+ encoder_preset=p->preset;vbv_frames=p->vbv_frames;multipass=p->multipass;cbr=p->cbr;return 0;
+}
 extern "C" int AV1_CALL Av1GetLegacyIdentity(Av1TrialIdentity* output){
  if(!output||output->size!=sizeof(Av1TrialIdentity)||output->version!=AV1_TRIAL_IDENTITY_VERSION)return -1;
  std::lock_guard<std::mutex> lock(mutex);
  const auto seconds=requested_codec==1?requested_gop_seconds:1;
- *output={sizeof(Av1TrialIdentity),AV1_TRIAL_IDENTITY_VERSION,requested_codec,requested_fps,requested_average,requested_peak,seconds,seconds*requested_fps,8,requested_codec==1?requested_output_depth:8};return 0;
+ *output={sizeof(Av1TrialIdentity),AV1_TRIAL_IDENTITY_VERSION,requested_codec,requested_fps,requested_average,requested_peak,seconds,seconds*requested_fps,8,requested_codec==1?requested_output_depth:8,encoder_preset,vbv_frames,multipass,cbr};return 0;
 }
 
 extern "C" int AV1_CALL Av1GetLegacyBridgeStats(Av1BridgeStats* output){

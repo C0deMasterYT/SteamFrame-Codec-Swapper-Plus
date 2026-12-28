@@ -9,6 +9,25 @@ public sealed record SweepRecord(DateTimeOffset At, int CeilingMbps, int Refresh
     public bool IsFullyTested => !NoCleanStep && !LightlyTested && Confirmed && !Summary.Contains("lightly tested", StringComparison.Ordinal);
 }
 
+public enum StreamCodec { Hevc, H264, Av1 }
+
+/// <summary>ManualMbps is remembered even in Auto. A null link preference leaves the Steam Link key alone.</summary>
+public sealed record StreamProfile(int ManualMbps = 100, bool Automatic = false, bool? MultipleLinks = null,
+    string RateControl = "vbr", int Preset = 2, int VbvFrames = 2, int MultiPass = 0,
+    int OutputDepth = 8, int GopSeconds = 1)
+{
+    public static StreamProfile Default(StreamCodec codec) =>
+        codec == StreamCodec.Av1 ? new(200, VbvFrames: 1) : new();
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int Av1Budget => Automatic ? 480 : Math.Min(ManualMbps, 480);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Valid => ManualMbps is >= 25 and <= 500 && RateControl is "vbr" or "cbr" &&
+        Preset is >= 1 and <= 7 && VbvFrames is >= 1 and <= 16 && MultiPass is >= 0 and <= 2 &&
+        OutputDepth is 8 or 10 && GopSeconds is >= 1 and <= 3;
+}
+
 public sealed class FramePreferences
 {
     public string AdbPath { get; set; } = DiscoverAdb();
@@ -25,6 +44,31 @@ public sealed class FramePreferences
     public EncoderRateControl RateControl { get; set; }
     public EncoderMultiPass MultiPass { get; set; }
     public AdvancedEncoding AdvancedEncoding { get; set; } = new();
+    public bool AutomaticBandwidth { get; set; }
+    public StreamProfile? HevcProfile { get; set; }
+    public StreamProfile? H264Profile { get; set; }
+    public StreamProfile? Av1Profile { get; set; }
+    public StreamProfile Profile(StreamCodec codec)
+    {
+        var saved = codec switch { StreamCodec.Hevc => HevcProfile, StreamCodec.H264 => H264Profile, _ => Av1Profile };
+        if (saved is { Valid: true }) return saved;
+        if (codec == StreamCodec.Av1) return StreamProfile.Default(codec);
+        var legacy = new StreamProfile(CodecTargetMbps, AutomaticBandwidth, null, HookRateControl, HookPreset, HookVbvFrames, HookMultiPass);
+        return legacy.Valid ? legacy : StreamProfile.Default(codec);
+    }
+
+    public void StoreProfile(StreamCodec codec, StreamProfile profile)
+    {
+        if (!profile.Valid) throw new ArgumentOutOfRangeException(nameof(profile));
+        switch (codec)
+        {
+            case StreamCodec.Hevc: HevcProfile = profile; break;
+            case StreamCodec.H264: H264Profile = profile; break;
+            case StreamCodec.Av1: Av1Profile = profile; break;
+            default: throw new ArgumentOutOfRangeException(nameof(codec));
+        }
+    }
+
     public int CodecTargetMbps { get; set; } = 100;
     /// <summary>Experiment: the hook's rate control mode, "vbr" (the default) or "cbr". Takes effect the next time H.264 is armed.</summary>
     public string HookRateControl { get; set; } = "vbr";

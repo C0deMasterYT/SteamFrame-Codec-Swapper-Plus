@@ -10,7 +10,7 @@ public sealed record HudView(
     bool Connected, string Codec, bool CodecVerified, double? Mbps, double? Fps, int TargetMbps, bool H264Selected, bool Busy, string Status,
     string RateControl, int Preset, int VbvFrames, bool Repositioning, string Hand, string History = "",
     string Average = "", string Encoder = "", string Health = "", string Note = "", string OpenMenu = "", bool Interactive = true, string Notice = "", bool NoticeIsError = false, string Latency = "",
-    string Page = "", bool AutoShow = true, bool ExpandOnHover = false, bool Watch = false, string Target = "panel", int FadeAngle = 0, int FadeDistance = 0, int WidthPx = 0, int MultiPass = 0, int Guide = 0)
+    string Page = "", bool AutoShow = true, bool ExpandOnHover = false, bool Watch = false, string Target = "panel", int FadeAngle = 0, int FadeDistance = 0, int WidthPx = 0, int MultiPass = 0, int Guide = 0, bool Av1 = false, bool Automatic = false)
 {
     public static HudView Empty { get; } = new(false, "—", false, null, null, 0, false, false, "", "vbr", 2, 2, false, "left");
 
@@ -30,7 +30,7 @@ public sealed record HudButton(string Id, Rectangle Bounds, string Text, bool Ac
 public static class HudPanel
 {
     public const int GuideSteps = 5;
-    public const int Width = 640, Height = 680, BitrateStep = 5, SnapMbps = 50, SnapReachMbps = 8;
+    public const int Width = 640, Height = 680, BitrateStep = 1, SnapMbps = 50, SnapReachMbps = 8;
     /// <summary>The top of SteamVR's own bitrate slider, marked on the HUD's slider; a click close to it lands exactly on it.</summary>
     public const int MarkerMbps = 350, MarkerReachMbps = 15;
     /// <summary>With the dashboard closed there is no input, so only the readouts are drawn, at the top of the picture: opening the dashboard grows the panel downward and its top edge stays where it was.</summary>
@@ -70,15 +70,12 @@ public static class HudPanel
         [(0, "Off", "Off — one pass, the least encode time (default)"), (1, "1/4 res", "Quarter resolution first pass — closer to the target, more encode time"),
          (2, "Full res", "Full resolution first pass — closest to the target, the most encode time")];
 
-    /// <summary>The bitrate a laser at panel x selects: whole steps of <see cref="BitrateStep"/> between the tray's limits, pulled onto every 50 Mbps when close to one (as the tray's slider does).</summary>
+    /// <summary>The bitrate a laser at panel x selects: whole steps of <see cref="BitrateStep"/> between the tray's limits.</summary>
     public static int SliderValue(float x)
     {
         var t = Math.Clamp((x - TrackLeft) / (TrackRight - TrackLeft), 0f, 1f);
         var raw = TrayController.MinimumMbps + t * (TrayController.MaximumMbps - TrayController.MinimumMbps);
-        var value = Math.Clamp((int)Math.Round(raw / BitrateStep) * BitrateStep, TrayController.MinimumMbps, TrayController.MaximumMbps);
-        if (Math.Abs(value - MarkerMbps) <= MarkerReachMbps) return MarkerMbps;
-        var nearest = (int)Math.Round(value / (double)SnapMbps) * SnapMbps;
-        return Math.Abs(value - nearest) <= SnapReachMbps && nearest >= TrayController.MinimumMbps ? nearest : value;
+        return Math.Clamp((int)Math.Round(raw), TrayController.MinimumMbps, TrayController.MaximumMbps);
     }
 
     public static float SliderX(int mbps) =>
@@ -143,7 +140,7 @@ public static class HudPanel
         }
         var control = !view.Busy;
         buttons.Add(new("page:settings", new(Width - margin - 44, 10, 44, 40), "⚙", false, true));
-        Row(334, 56, [("codec:h264", "H.264", view.H264Selected, control), ("codec:hevc", "Default (HEVC)", !view.H264Selected, control)]);
+        Row(334, 56, [("codec:h264", "H.264", view.H264Selected, control), ("codec:hevc", "HEVC", !view.H264Selected && !view.Av1, control), ("profiles", view.Av1 ? "AV1 settings" : "All codecs", view.Av1, control)]);
         if (view.OpenMenu.Length > 0)
         {
             buttons.Add(new("menu:close", new(Width - margin - 140, 396, 140, 34), "Close", false, true));
@@ -156,7 +153,7 @@ public static class HudPanel
                 buttons.Add(new(rows[i].Id, new(margin, 438 + i * 25, Width - 2 * margin, 23), rows[i].Text, rows[i].Active, control));
             return buttons;
         }
-        buttons.Add(new("slider", SliderArea, "", false, control && view.TargetMbps > 0));
+        buttons.Add(new("slider", SliderArea, "", false, control && !view.Automatic && view.TargetMbps > 0));
         buttons.Add(new("wslider", WidthArea, "", false, control && view.WidthPx > 0));
         Row(546, 52, [("menu:rc", $"Rate control: {view.RateControl.ToUpperInvariant()} ▾", false, true), ("menu:preset", $"Preset: P{view.Preset} ▾", false, true),
                       ("menu:vbv", $"VBV: {view.VbvFrames} frame{(view.VbvFrames == 1 ? "" : "s")} ▾", false, true)]);
@@ -397,7 +394,7 @@ public static class HudPanel
 
     private static void DrawSlider(Graphics g, HudView view, bool hot, Font font, Brush text, Color accent)
     {
-        g.DrawString($"Bitrate target   {view.TargetMbps} Mbps", font, text, SliderArea.Left + 4, SliderArea.Top);
+        g.DrawString(view.Automatic ? "Bitrate   Auto · Steam Link" : $"Bitrate target   {view.TargetMbps} Mbps", font, text, SliderArea.Left + 4, SliderArea.Top);
         using var rail = new Pen(Color.FromArgb(70, 76, 90), 6) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         g.DrawLine(rail, TrackLeft, TrackY, TrackRight, TrackY);
         var marker = SliderX(MarkerMbps);

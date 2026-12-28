@@ -12,23 +12,9 @@ internal sealed class Av1TrialController
 {
     public const int TargetMbps = 100;
     public const int Stock72MaxTargetMbps = 480;
-    private int _stock72TargetMbps = 200; // verified baseline
-    private int _stock72OutputDepth = 8;
-    public int TrialOutputDepth => UsesStock72 ? _stock72OutputDepth : 8;
-    public void SelectStock72OutputDepth(int depth)
-    {
-        if (!UsesStock72 || depth is not (8 or 10))
-            throw new ArgumentOutOfRangeException(nameof(depth));
-        _stock72OutputDepth = depth;
-    }
-    public int TrialTargetMbps => UsesStock72 ? _stock72TargetMbps : TargetMbps;
-
-    public void SelectStock72TargetMbps(int target)
-    {
-        if (!UsesStock72 || target is not (100 or 150 or 200 or 300 or 400 or Stock72MaxTargetMbps))
-            throw new ArgumentOutOfRangeException(nameof(target));
-        _stock72TargetMbps = target;
-    }
+    public StreamProfile Profile { get; set; } = StreamProfile.Default(StreamCodec.Av1);
+    public int TrialOutputDepth => UsesStock72 ? Profile.OutputDepth : 8;
+    public int TrialTargetMbps => UsesStock72 ? Profile.Av1Budget : TargetMbps;
     public const int Fps = 120;
     public bool UsesStock72 => File.Exists(Path.Combine(_packageDirectory, "root_stock72.py"));
     public int TrialFps => UsesStock72 ? 90 : Fps;
@@ -100,6 +86,8 @@ internal sealed class Av1TrialController
             var ownerAlive = ProcessMatchesOwner(pid, created);
             var heartbeatAge = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - updated;
             var closed = state == "closed";
+            if (UsesStock72 && closed && (!root.TryGetProperty("restoration_confirmed", out var restored) || restored.ValueKind != JsonValueKind.True))
+                throw new InvalidDataException("Stock restoration was not confirmed.");
             var orphaned = !closed && !ownerAlive;
             var stale = !closed && ownerAlive && (heartbeatAge > 6 || heartbeatAge < -2);
             var detail = stale
@@ -111,7 +99,7 @@ internal sealed class Av1TrialController
                 Live: !closed && ownerAlive, Orphaned: orphaned, Stale: stale);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
-                                      InvalidOperationException or InvalidDataException or System.ComponentModel.Win32Exception)
+                                      InvalidOperationException or InvalidDataException or KeyNotFoundException or FormatException or System.ComponentModel.Win32Exception)
         {
             return new("error", "Unknown",
                 "AV1 trial status cannot be trusted (" + error.GetType().Name + "). Do not start another trial until the Frame is checked.",
@@ -127,7 +115,7 @@ internal sealed class Av1TrialController
             throw new ArgumentException("Enter the Frame administrator password.", nameof(password));
         if (!IsPackaged(out var packageError)) throw new InvalidOperationException(packageError);
         if (preferences.SshHost != "10.35.78.1")
-            throw new InvalidOperationException("The AV1 paired trial currently requires the dedicated Steam Frame dongle at 10.35.78.1. It does not use the 6 GHz router path.");
+            throw new InvalidOperationException("AV1 needs the trusted dongle address 10.35.78.1 for SSH. Steam Link manages the streaming links.");
         if (!Path.IsPathFullyQualified(preferences.SshKey) || !File.Exists(preferences.SshKey) ||
             !Path.IsPathFullyQualified(preferences.SshKnownHosts) || !File.Exists(preferences.SshKnownHosts))
             throw new InvalidOperationException("Trusted SteamOS Devkit SSH key and known-hosts files are required.");
@@ -143,6 +131,8 @@ internal sealed class Av1TrialController
 
             Directory.CreateDirectory(_sessionDirectory);
             var configPath = Path.Combine(_sessionDirectory, "config-" + Guid.NewGuid().ToString("D") + ".json");
+            var profile = UsesStock72 ? Profile : StreamProfile.Default(StreamCodec.Av1);
+            if (!profile.Valid) throw new InvalidOperationException("Check the AV1 encoder options.");
             var config = new
             {
                 protocol_version = 1,
@@ -153,6 +143,14 @@ internal sealed class Av1TrialController
                 ssh_key = Path.GetFullPath(preferences.SshKey),
                 ssh_known_hosts = Path.GetFullPath(preferences.SshKnownHosts),
                 target_mbps = TrialTargetMbps,
+                automatic_bandwidth = profile.Automatic,
+                manual_mbps = profile.ManualMbps,
+                allow_multiple_links = profile.MultipleLinks,
+                gop_seconds = profile.GopSeconds,
+                preset = profile.Preset,
+                vbv_frames = profile.VbvFrames,
+                multipass = profile.MultiPass,
+                cbr = profile.RateControl == "cbr" ? 1 : 0,
                 output_bit_depth = TrialOutputDepth,
                 fps = TrialFps
             };

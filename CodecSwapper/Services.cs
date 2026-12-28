@@ -85,6 +85,36 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     /// </summary>
     public Task<double?> ReadTargetAsync() => Task.Run<double?>(() => ReadFileTarget(paths.Config));
 
+    public static bool? ReadAutomatic(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(file, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("driver_vrlink", out var section) &&
+                section.ValueKind == JsonValueKind.Object && section.TryGetProperty("automaticBandwidth", out var auto) &&
+                auto.ValueKind is JsonValueKind.True or JsonValueKind.False) return auto.GetBoolean();
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    public Task ApplyPolicyAsync(StreamProfile profile) => Task.Run(() =>
+    {
+        var values = PolicyValues(profile);
+        if (OpenVrSettings.IsRunning) OpenVrSettings.Apply(paths, values);
+        else WriteValues(paths.Config, values, checkRunning: true);
+    });
+
+    public static Dictionary<string, object?> PolicyValues(StreamProfile profile)
+    {
+        if (!profile.Valid) throw new ArgumentOutOfRangeException(nameof(profile));
+        var values = new Dictionary<string, object?> { ["automaticBandwidth"] = profile.Automatic };
+        if (profile.MultipleLinks is bool links) values["allowMultipleLinks"] = links;
+        // The existing live bitrate path owns both numeric keys only while in manual mode.
+        return values;
+    }
+
     public Task WriteFileAsync(int targetMbps) => Task.Run(() =>
     {
         if (OpenVrSettings.IsRunning) throw new InvalidOperationException("SteamVR is running; change the bitrate through it instead.");
@@ -104,7 +134,10 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     }
 
     /// <summary>Sets the streaming target in SteamVR's settings file, keeping every other key. Only for use while SteamVR is closed.</summary>
-    public static void WriteFileTarget(string path, int targetMbps)
+    public static void WriteFileTarget(string path, int targetMbps) =>
+        WriteValues(path, new Dictionary<string, object?> { ["targetBandwidth"] = (double)targetMbps, ["recommendedBandwidthMbit"] = targetMbps });
+
+    private static void WriteValues(string path, Dictionary<string, object?> values, bool checkRunning = false)
     {
         JsonObject root;
         if (File.Exists(path))
@@ -114,13 +147,13 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
         }
         else root = new JsonObject();
         if (root["driver_vrlink"] is not JsonObject section) root["driver_vrlink"] = section = new JsonObject();
-        section["targetBandwidth"] = (double)targetMbps;
-        section["recommendedBandwidthMbit"] = targetMbps;
+        foreach (var (key, value) in values) section[key] = JsonSerializer.SerializeToNode(value);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temporary = path + ".tray-" + Guid.NewGuid().ToString("N");
         try
         {
             File.WriteAllText(temporary, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (checkRunning && OpenVrSettings.IsRunning) throw new IOException("SteamVR started while saving settings. Apply again.");
             if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }

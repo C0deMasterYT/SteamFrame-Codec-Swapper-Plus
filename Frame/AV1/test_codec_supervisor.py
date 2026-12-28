@@ -158,9 +158,39 @@ class HostSettingsTests(unittest.TestCase):
    self.assertEqual(self.driver()['targetBandwidth'],200.0)
    self.assertEqual(self.driver()['recommendedBandwidthMbit'],200)
    self.assertEqual(self.driver()['streamFormatWidth'],1024)
-   self.assertFalse(self.driver()['allowMultipleLinks'])
+   self.assertTrue(self.driver()['allowMultipleLinks'])
    self.instance.save_host_settings('HEVC',200,90)
   self.assertEqual(self.driver(),self.user)
+ def test_auto_leaves_target_and_recommendation_alone_and_preserves_live_changes(self):
+  x=self.instance;x.stock72=True;x.load_host_state()
+  x.stream_options=service.stream_options(dict(target_mbps=480,manual_mbps=323,automatic_bandwidth=True))
+  with patch.object(x,'server_pid',return_value=0):
+   x.save_host_settings('AV1',480,90)
+   self.assertEqual(self.driver()['targetBandwidth'],150)
+   self.assertNotIn('recommendedBandwidthMbit',self.driver())
+   self.assertNotIn('allowMultipleLinks',x.host_state['applied'])
+   data=x.read_settings();data['driver_vrlink'].update(targetBandwidth=742,automaticBandwidth=False)
+   self.settings.write_text(json.dumps(data))
+   x.save_host_settings('HEVC',480,90)
+   self.assertEqual(self.driver(),dict(self.user,targetBandwidth=742,automaticBandwidth=False))
+ def test_manual_500_and_explicit_links_restore_missing_keys(self):
+  x=self.instance;x.stock72=True
+  self.user.pop('allowMultipleLinks')
+  self.settings.write_text(json.dumps({'driver_vrlink':self.user}))
+  x.load_host_state()
+  x.stream_options=service.stream_options(dict(target_mbps=480,manual_mbps=500,allow_multiple_links=True))
+  with patch.object(x,'server_pid',return_value=0):
+   x.save_host_settings('AV1',480,90)
+   self.assertTrue(self.driver()['allowMultipleLinks'])
+   self.assertEqual(self.driver()['targetBandwidth'],500)
+   self.assertFalse(self.driver()['automaticBandwidth'])
+   x.save_host_settings('HEVC',480,90)
+   self.assertEqual(self.driver(),self.user)
+ def test_invalid_profiles_refused(self):
+  for bad in [dict(preset=8),dict(vbv_frames=True),dict(multipass=3),dict(cbr=-1)]:
+   with self.assertRaises(ValueError):service.encoder_options(bad)
+  for bad in [dict(automatic_bandwidth=1),dict(allow_multiple_links=1),dict(manual_mbps=501),dict(manual_mbps=222)]:
+   with self.assertRaises(ValueError):service.stream_options(dict(target_mbps=480,**bad))
  def test_interrupted_session_restores_the_originals_it_saved(self):
   self.instance.load_host_state()
   with patch.object(self.instance,'server_pid',return_value=0):self.instance.save_host_settings('H.264',400,120)

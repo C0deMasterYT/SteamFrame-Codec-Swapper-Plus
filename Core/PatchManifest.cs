@@ -15,6 +15,7 @@ public sealed class PatchManifest
     public const string SupportedStablePatchedSha256 = "d0aeec1b80d31da146365b4b65fa4adadd7230d288ebf0d65e040b3991f28c5e";
     public const int SupportedFileLength = 13927576;
     public const int SupportedCapMbps = 500;
+    public const int AutoCapMbps = 1000;
     public const int SupportedHevcLevel = 186; // NVENC's HEVC level 6.2 value.
     public const string ResourceName = "SteamFrame.Assets.bitrate-patch.json";
 
@@ -67,7 +68,7 @@ public sealed class PatchManifest
 
     public void Validate(bool requirePinned = true)
     {
-        if (SchemaVersion != 1 || FileLength < 4096 || FileLength > 128 * 1024 * 1024 || CapMbps != SupportedCapMbps ||
+        if (SchemaVersion != 1 || FileLength < 4096 || FileLength > 128 * 1024 * 1024 || (CapMbps != SupportedCapMbps && (requirePinned || CapMbps != AutoCapMbps)) ||
             (HevcLevel != SupportedHevcLevel && !CapsOnly) || !ValidHash(OriginalSha256) || !ValidHash(PatchedSha256) ||
             OriginalSha256 == PatchedSha256 || Changes is null || Changes.Count != (CapsOnly ? 2 : 6) ||
             (requirePinned && (FileLength != SupportedFileLength || OriginalSha256 != SupportedOriginalSha256 || PatchedSha256 != SupportedPatchedSha256)))

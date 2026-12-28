@@ -130,9 +130,37 @@ def host_original(current,saved):
  if isinstance(saved,dict) and saved.get('protocol_version')==1 and isinstance(saved.get('original'),dict) and \
     saved.get('applied') is not None and saved.get('applied')==current and set(saved['original'])<=set(HOST_KEYS):return dict(saved['original'])
  return dict(current)
-def codec_host_values(codec,target,original,stock72=False):
+def stream_options(config):
+ """Separate the Steam Link target from the AV1 Main 6.1 encoder budget."""
+ auto=config.get('automatic_bandwidth',False)
+ links=config.get('allow_multiple_links')
+ manual=config.get('manual_mbps',config['target_mbps'])
+ if type(auto) is not bool or (links is not None and type(links) is not bool):
+  raise ValueError('Invalid automatic bandwidth or Multi-link option')
+ if type(manual) is not int or not 25<=manual<=500:
+  raise ValueError('Manual bitrate must be between 25 and 500 Mbps')
+ if config['target_mbps']!=(AV1_MAX_MBPS if auto else min(manual,AV1_MAX_MBPS)):
+  raise ValueError('Encoder budget and stream policy disagree')
+ return auto,links,manual
+
+def encoder_options(config):
+ values={}
+ for key,default,lo,hi in (('preset',2,1,7),('vbv_frames',1,1,16),('multipass',0,0,2),('cbr',0,0,1)):
+  value=config.get(key,default)
+  if type(value) is not int or not lo<=value<=hi:raise ValueError('Invalid AV1 '+key)
+  values[key]=value
+ return values
+
+def codec_host_values(codec,target,original,stock72=False,automatic=False,links=None,manual=None):
+ if stock72:
+  values={'automaticBandwidth':automatic,'automaticStreamFormatWidth':False,'streamFormatWidth':1024}
+  # Auto belongs to Steam Link. Never seed it from a manual slider or a driver ceiling.
+  if not automatic:
+   rate=manual if manual is not None else target
+   values.update(targetBandwidth=float(rate),recommendedBandwidthMbit=rate)
+  if links is not None:values['allowMultipleLinks']=links
+  return values
  width=original.get('streamFormatWidth',1536)
- if stock72:width=1024
  return {'targetBandwidth':float(target),'recommendedBandwidthMbit':target,'automaticBandwidth':False,'allowMultipleLinks':False,
   'automaticStreamFormatWidth':False,'streamFormatWidth':1024 if codec=='H.264' else width if type(width) is int and 128<=width<=1536 else 1536}
 
@@ -146,7 +174,9 @@ class Supervisor:
   self.package=pathlib.Path(__file__).resolve().parent
   self.backend=self.package/'Backend';self.config=config
   self.stock72=(self.package/'root_stock72.py').is_file()
-  self.gop_seconds=av1_gop_seconds(os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'),self.stock72)
+  self.stream_options=stream_options(config) if self.stock72 else (False,False,config['target_mbps'])
+  self.encoder_options=encoder_options(config if self.stock72 else {})
+  self.gop_seconds=av1_gop_seconds(str(config.get('gop_seconds',os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'))),self.stock72)
   self.output_bit_depth=validate_output_depth(config.get('output_bit_depth',8),self.stock72)
   if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>AV1_MAX_MBPS):raise ValueError('Stock 7.2 trial requires AV1 at 90 Hz and at most 480 Mbps')
   if not self.stock72 and config['initial_codec']=='AV1' and config['target_mbps']>LEGACY_AV1_MAX_MBPS:raise ValueError('Legacy AV1 trial remains capped at 200 Mbps')
@@ -163,12 +193,15 @@ class Supervisor:
   self.pid=0;self.watch=None;self.root=None;self.root_started=0;self.authenticated=False;self.root_replies=queue.Queue();self.stopping=False
   self.root_stderr_categories=set();self.root_stderr_lock=threading.Lock();self.root_stderr_thread=None;self.root_startup_noise=0
   # True while a non-HEVC codec is active or a switch may have left partial changes.
+  self.av1_reservation=None
   self.experimental=False;self.restart_on_close=True;self.restoration_confirmed=False
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-level61-depth-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'profiles-stock72-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'output_bit_depth':self.output_bit_depth,'stream_pid':0,'maximum_h264_mbps':500}
+  self.status.update(automatic_bandwidth=self.stream_options[0],allow_multiple_links=self.stream_options[1],
+   manual_mbps=self.stream_options[2],encoder_options=self.encoder_options)
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
   self.original_frame_rate=None
@@ -324,7 +357,14 @@ class Supervisor:
    self.original_preferred_refresh=saved.get('original_preferred_refresh')
    previous_rate=saved.get('original_frame_rate')
    if previous_rate in (90,120):self.original_frame_rate=previous_rate
-  self.host_state={'protocol_version':1,'original':host_original(host_values(settings.get('driver_vrlink',{})),saved),
+  current=host_values(settings.get('driver_vrlink',{}))
+  original=host_original(current,saved)
+  if isinstance(saved,dict) and saved.get('protocol_version')==1 and isinstance(saved.get('applied'),dict) and isinstance(saved.get('original'),dict):
+   for key,value in saved['applied'].items():
+    if key in HOST_KEYS and key in current and current[key]==value:
+     if key in saved['original']:original[key]=saved['original'][key]
+     else:original.pop(key,None)
+  self.host_state={'protocol_version':1,'original':original,
    'original_preferred_refresh_present':self.original_preferred_refresh_present,
    'original_preferred_refresh':self.original_preferred_refresh,'original_frame_rate':self.original_frame_rate,
    'applied_preferred_refresh':None,'applied':None}
@@ -336,10 +376,13 @@ class Supervisor:
   steamvr=data.setdefault('steamvr',{})
   if codec=='HEVC':
    # Restore both the user's driver-link values and the prior SteamVR refresh preference.
-   for key in HOST_KEYS:
+   for key,value in (self.host_state.get('applied') or {}).items():
+    # A change in Steam Link while the session was live belongs to the user.
+    if key not in HOST_KEYS or key not in driver or driver[key]!=value:continue
     if key in original:driver[key]=original[key]
     else:driver.pop(key,None)
-   if self.host_state.get('original_preferred_refresh_present'):
+   if steamvr.get('preferredRefreshRate')!=self.host_state.get('applied_preferred_refresh'):pass
+   elif self.host_state.get('original_preferred_refresh_present'):
     steamvr['preferredRefreshRate']=self.host_state.get('original_preferred_refresh')
    else:
     steamvr.pop('preferredRefreshRate',None)
@@ -347,11 +390,27 @@ class Supervisor:
    self.host_state['applied']=None;self.host_state['applied_preferred_refresh']=None;atomic_json(self.host_path,self.host_state)
   else:
    steamvr['preferredRefreshRate']=fps
-   applied=codec_host_values(codec,target,original,getattr(self,'stock72',False))
+   applied=codec_host_values(codec,target,original,getattr(self,'stock72',False),*getattr(self,'stream_options',(False,None,None)))
    # Record the session's values first so an interrupted session can still be restored.
    self.host_state['applied']=applied;self.host_state['applied_preferred_refresh']=fps;atomic_json(self.host_path,self.host_state)
    driver.update(applied);atomic_json(path,data)
+ def reserve_av1(self,active):
+  # The optional resident H.264 provider checks this session-local event at startup.
+  # The OS releases it even if the Python process crashes. No driver registration changes.
+  if not hasattr(self,'av1_reservation'):return
+  win=c.WinDLL('kernel32',use_last_error=True)
+  if active and not self.av1_reservation:
+   create=win.CreateEventW;create.restype=c.c_void_p
+   create.argtypes=[c.c_void_p,c.c_int,c.c_int,c.c_wchar_p]
+   event=create(None,True,True,r'Local\CodecSwapper.Stock72.AV1')
+   if not event:raise RuntimeError('Could not reserve the AV1 encoder.')
+   self.av1_reservation=event
+  elif not active and self.av1_reservation:
+   win.CloseHandle.argtypes=[c.c_void_p]
+   if not win.CloseHandle(self.av1_reservation):raise RuntimeError('Could not release the AV1 encoder.')
+   self.av1_reservation=None
  def start_server(self,codec,target,fps):
+  self.reserve_av1(codec=='AV1')
   subprocess.Popen([str(self.steam/'steam.exe'),'-applaunch','250820'],creationflags=subprocess.CREATE_NO_WINDOW)
   deadline=time.monotonic()+25
   while time.monotonic()<deadline:
@@ -362,7 +421,8 @@ class Supervisor:
     # requested ceiling after bad-link events, instead of pinning a rate the link cannot carry.
     p=subprocess.run([str(self.backend/'trial_control.exe'),str(pid),str(self.backend/'SteamFrameAV1Backend.dll'),
      'install',str(target*1000000),str(target*1000000),'0',str(fps),'1' if codec=='AV1' else '2',
-     str(getattr(self,'gop_seconds',1) if codec=='AV1' else 1),str(getattr(self,'output_bit_depth',8) if codec=='AV1' else 8)],
+     str(getattr(self,'gop_seconds',1) if codec=='AV1' else 1),str(getattr(self,'output_bit_depth',8) if codec=='AV1' else 8),
+     *[str(v) for v in getattr(self,'encoder_options',{}).values()]],
      capture_output=True,text=True,timeout=12,creationflags=subprocess.CREATE_NO_WINDOW)
     if not p.returncode:self.pid=pid;self.watch=ProcessWatch(pid);return
     try:
@@ -462,6 +522,8 @@ class Supervisor:
      self.phase='verifying PC encoder identity';observation['step']='encoder identity'
      identity=self.stats('identity');observation['identity']=identity
      self.check_encoder_errors(state,codec,target,fps)
+     if stock72 and any(identity.get(k)!=v for k,v in getattr(self,'encoder_options',{}).items()):
+      raise RuntimeError('Installed AV1 encoder settings do not match the selected profile.')
      if stock72 and (identity.get('gop_seconds')!=getattr(self,'gop_seconds',1) or identity.get('gop_frames')!=fps*getattr(self,'gop_seconds',1)):
       raise RuntimeError('Installed encoder GOP does not match requested trial profile.')
      if stock72 and (identity.get('average_bps')!=target*1000000 or identity.get('peak_bps')!=target*1000000):

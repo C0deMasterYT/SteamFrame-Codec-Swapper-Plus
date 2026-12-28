@@ -8,7 +8,7 @@ param(
     [switch]$BuildBackend,
     # Include the separately gated, exact-build 8-bit AV1 paired trial (requires a validated Frame module/source archive).
     [switch]$IncludeExperimentalAV1,
-    # Stock 7.2 AV1/8-bit trial: no replacement module or GPL module source archive.
+    # Stock 7.2 AV1 (default with -BuildBackend, opt out with -IncludeStock72AV1:$false): no replacement module or GPL module source archive.
     [switch]$IncludeStock72AV1,
     # Bundle the .NET runtime so users need nothing installed (larger download). Pass -SelfContained:$false for a small build.
     [bool]$SelfContained = $true,
@@ -20,6 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+    if ($BuildBackend -and !$IncludeExperimentalAV1 -and !$PSBoundParameters.ContainsKey('IncludeStock72AV1')) { $IncludeStock72AV1 = $true }
     if ($IncludeExperimentalAV1 -and $IncludeStock72AV1) { throw 'Choose a single AV1 trial package.' }
     if ($IncludeStock72AV1) {
         $stock72Helper = Join-Path $PSScriptRoot 'Frame\AV1\stock72\root_stock72.py'

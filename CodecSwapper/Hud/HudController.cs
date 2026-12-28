@@ -6,6 +6,7 @@ namespace CodecSwapper;
 public interface IHudActions
 {
     Task SetCodecAsync(bool h264);
+    Task OpenProfilesAsync() => Task.CompletedTask;
     Task SetBitrateAsync(int mbps);
     /// <summary>Sets the stream width in pixels (SteamVR's streamFormatWidth).</summary>
     Task SetWidthAsync(int width);
@@ -23,6 +24,7 @@ public interface IHudActions
 /// </summary>
 public sealed class HudController(IOverlayApi api, HudSettings settings, Func<HudView> readView, IHudActions actions, Action saveSettings, Func<bool> steamVrRunning, Action<string>? log = null) : IDisposable
 {
+    public StreamDashboard? Dashboard { get; init; }
     private const string OverlayKey = "steamframe.tray.hud", IconKey = "steamframe.tray.hud.icon", BubbleKey = "steamframe.tray.hud.guide";
     private static readonly TimeSpan ConnectRetry = TimeSpan.FromSeconds(3), DataUpload = TimeSpan.FromMilliseconds(100), InteractionUpload = TimeSpan.FromMilliseconds(25), SlideIdle = TimeSpan.FromMilliseconds(600), CommitHold = TimeSpan.FromSeconds(4);
 
@@ -78,7 +80,7 @@ public sealed class HudController(IOverlayApi api, HudSettings settings, Func<Hu
     {
         var at = now ?? DateTime.UtcNow;
         _clock = at;
-        if (!settings.Enabled || !steamVrRunning()) { Teardown(); return; }
+        if ((!settings.Enabled && Dashboard is null) || !steamVrRunning()) { Teardown(); return; }
         if (!settings.Received) return;   // the tray's settings (first-run guide done, placement) have not arrived yet
         if (!api.Connected)
         {
@@ -89,6 +91,16 @@ public sealed class HudController(IOverlayApi api, HudSettings settings, Func<Hu
             log?.Invoke("HUD: SteamVR reports the dashboard " + (api.DashboardVisible() ? "open" : "closed") + " at join");
         }
         if (!api.StillRunning()) { Teardown(); _nextConnect = at + ConnectRetry; return; }
+        Dashboard?.Tick();
+        if (!settings.Enabled)
+        {
+            if (_overlay != 0)
+            {
+                api.HideLaser(); api.ReleaseInput(); DestroyIcon(); api.DestroyOverlay(_overlay);
+                _overlay = 0; _attachedTo = IOverlayApi.NoDevice; _drawn = null; _panelVisible = false;
+            }
+            return;
+        }
         if (_overlay == 0 && !Create()) { _nextConnect = at + ConnectRetry; return; }
 
         var device = api.ControllerIndex(settings.IsLeft);
@@ -429,6 +441,7 @@ public sealed class HudController(IOverlayApi api, HudSettings settings, Func<Hu
         DestroyIcon();
         if (_overlay != 0 && api.Connected) { try { api.DestroyOverlay(_overlay); } catch (Exception) { /* SteamVR went first */ } }
         _overlay = 0; _attachedTo = IOverlayApi.NoDevice; _drawn = null; _panelVisible = false;
+        Dashboard?.Close();
         if (api.Connected) api.Disconnect();
     }
 
@@ -543,6 +556,7 @@ public sealed class HudController(IOverlayApi api, HudSettings settings, Func<Hu
         var parts = id.Split(':');
         switch (parts[0])
         {
+            case "profiles": Fire(actions.OpenProfilesAsync); break;
             case "codec": Fire(() => actions.SetCodecAsync(parts[1] == "h264")); break;
             case "menu": _menu = parts[1] == "close" ? "" : parts[1]; _drawn = null; break;
             case "rc": _menu = ""; Fire(() => actions.SetEncoderAsync(parts[1], view.Preset, view.VbvFrames)); break;
