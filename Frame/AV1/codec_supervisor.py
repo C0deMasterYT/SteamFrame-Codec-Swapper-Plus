@@ -139,7 +139,7 @@ class Supervisor:
   self.experimental=False;self.restart_on_close=True;self.restoration_confirmed=False
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'decoder-idle-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'shared-decoder-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -343,21 +343,21 @@ class Supervisor:
   raise RuntimeError('Encoder errors after codec change: initialization status '+str(state['initialize_status'])+
    ', source '+str(state['width'])+'x'+str(state['height'])+' at '+str(state['source_fps_num'])+'/'+str(state['source_fps_den'])+
    ' fps. See encoder-failure.json in the codec session directory.')
- def wait_decoder_idle(self,initial=None,seconds=20,stop_error=None):
-  """Wait for a real idle decoder, not merely for a stop request to return."""
+ def wait_decoder_available(self,initial=None,seconds=20,stop_error=None):
+  """Wait for old VRLink and unknown decoder users, not unrelated Steam UI contexts."""
   deadline=time.monotonic()+seconds;receiver=initial;announced=False
   while True:
    if receiver is None:receiver=self.action('inventory')
-   users=receiver.get('open_decoder_users')
-   if not isinstance(users,list):raise RuntimeError('Frame decoder user inventory unavailable.')
-   if not users:return receiver
+   users=receiver.get('open_decoder_users');blockers=receiver.get('blocking_decoder_users')
+   if not isinstance(users,list) or not isinstance(blockers,list):raise RuntimeError('Frame decoder user inventory unavailable.')
+   if not blockers:return receiver
    if not announced:
-    self.update(message='Waiting for the existing Frame decoder users to release.')
+    self.update(message='Waiting for existing VRLink or unknown decoder users to release.')
     announced=True
    remaining=deadline-time.monotonic()
    if remaining<=0:
-    atomic_json(self.directory/'decoder-blockers.json',{'observed_epoch':time.time(),'open_decoder_users':users,'cef_stop_error':stop_error})
-    raise RuntimeError('Frame decoder remained in use after '+str(seconds)+' s: '+json.dumps(users)[:600]+('. Stop request: '+stop_error if stop_error else ''))
+    atomic_json(self.directory/'decoder-blockers.json',{'observed_epoch':time.time(),'open_decoder_users':users,'blocking_decoder_users':blockers,'cef_stop_error':stop_error})
+    raise RuntimeError('Frame decoder remained in use after '+str(seconds)+' s: '+json.dumps(blockers)[:600]+('. Stop request: '+stop_error if stop_error else ''))
    time.sleep(min(.5,remaining));receiver=None
  def switch(self,codec,target,fps,operation_id=''):
   validate_mode(codec,target,fps)
@@ -375,10 +375,10 @@ class Supervisor:
   recovered=self.action('rollback')['inventory']
   if recovered['current_driver']!='qcom-iris' or recovered['client_trial_active']:raise RuntimeError('Stock codec recovery failed.')
   if getattr(self,'stock72',False) and codec=='AV1':
-   self.phase='waiting for Frame decoder idle';self.wait_decoder_idle(recovered,stop_error=stop_error)
+   self.phase='waiting for Frame decoder availability';self.wait_decoder_available(recovered,stop_error=stop_error)
   self.phase='Frame display rate';self.frame_rate(fps)
   if getattr(self,'stock72',False) and codec=='AV1':
-   self.phase='waiting for Frame decoder after display change';self.wait_decoder_idle(stop_error=stop_error)
+   self.phase='waiting for Frame decoder after display change';self.wait_decoder_available(stop_error=stop_error)
   self.phase='host settings';self.save_host_settings(codec,target,fps)
   self.phase='Frame codec activation'
   if codec=='AV1':
@@ -399,6 +399,7 @@ class Supervisor:
     # An unrelated decoder open is not evidence the patched client is running.
     users=[user for user in users if user.get('patched_client')]
     if receiver['client_codec']!='AV1' or not receiver['client_trial_active']:raise RuntimeError('Temporary AV1 client mount has disappeared.')
+   if stock72 and codec=='HEVC':users=[user for user in users if user.get('decoder_user')=='stock-vrlink']
    if receiver['current_driver']==expected and users:
     if codec=='HEVC':ready=True;break
     state=self.stats();identity=self.stats('identity')

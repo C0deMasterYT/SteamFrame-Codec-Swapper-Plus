@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import select
 import shutil
 import signal
@@ -109,6 +110,38 @@ def command(args, timeout=15):
     return result.stdout
 
 
+def decoder_user_kind(process, comm, stock_identity, trial_identity):
+    # Identify actual VRLink executables by inode, not the mutable comm
+    # name. Only the expected Steam UI executable is a permitted background
+    # context; unidentifiable or other users remain activation blockers.
+    try:
+        identity = file_identity(process / 'exe')
+        if trial_identity is not None and identity == trial_identity:
+            return 'trial-vrlink'
+        if identity == stock_identity:
+            return 'stock-vrlink'
+        executable = os.readlink(process / 'exe')
+        if comm == 'steamwebhelper' and executable.startswith('/') and pathlib.PurePosixPath(executable).name == 'steamwebhelper':
+            return 'steamwebhelper'
+    except OSError:
+        pass
+    return 'unknown'
+
+
+def blocking_decoder_users(users):
+    return [user for user in users if user.get('decoder_user') != 'steamwebhelper']
+
+
+def require_shared_decoder():
+    # Device Caps, not the aggregate driver capabilities. V4L2 mem2mem
+    # properties are local to each open file handle; still require this
+    # exact decoder to advertise multiplanar M2M and streaming.
+    info = command(['v4l2-ctl', '-d', str(DECODER), '--info'])
+    caps = re.search(r'^\s*Device Caps\s*:\s*0x([0-9a-fA-F]+)\s*$', info, re.MULTILINE)
+    if caps is None or int(caps.group(1), 16) & 0x04004000 != 0x04004000:
+        raise RuntimeError('Stock decoder has not confirmed shared multiplanar memory-to-memory streaming')
+
+
 class Session:
     def __init__(self):
         self.directory = None
@@ -116,6 +149,7 @@ class Session:
         self.attempted = False
         self.prepared = False
         self.decoder = None
+        self.stock_identity = None
 
     def own_mount(self):
         return (self.source is not None and self.source.exists() and client_mount_count() == 1
@@ -126,6 +160,8 @@ class Session:
             raise RuntimeError('Unexpected VRLink mount or fingerprint; refusing to alter it')
 
     def decoder_users(self, rdev):
+        stock_identity = self.stock_identity or file_identity(CLIENT)
+        trial_identity = file_identity(self.source) if self.source is not None and self.source.exists() else None
         result = []
         for process in pathlib.Path('/proc').glob('[0-9]*'):
             try:
@@ -134,14 +170,9 @@ class Session:
                     try:
                         st = fd.stat()
                         if stat.S_ISCHR(st.st_mode) and st.st_rdev == rdev:
-                            candidate = False
-                            if self.source is not None:
-                                try:
-                                    candidate = file_identity(process / 'exe') == file_identity(self.source)
-                                except OSError:
-                                    pass
+                            kind = decoder_user_kind(process, comm, stock_identity, trial_identity)
                             result.append({'pid': int(process.name), 'comm': comm, 'device': str(DECODER),
-                                           'patched_client': candidate})
+                                           'decoder_user': kind, 'patched_client': kind == 'trial-vrlink'})
                             break
                     except (OSError, ProcessLookupError):
                         continue
@@ -158,17 +189,20 @@ class Session:
                 raise RuntimeError('Mounted client fingerprint changed')
         else:
             self.stock_client()
+        users = self.decoder_users(rdev)
         return {'release': RELEASE, 'stock_sha256': MODULE_SHA, 'firmware_sha256': FIRMWARE_SHA,
                 'current_driver': 'qcom-iris', 'stock_loaded': True, 'trial_loaded': False,
                 'client_trial_active': active, 'client_codec': 'AV1' if active else 'HEVC',
                 'client_sha256': sha, 'decoder_nodes': [str(DECODER)], 'platform_device': platform,
-                'open_decoder_users': self.decoder_users(rdev), 'stock_driver_path': True}
+                'open_decoder_users': users, 'blocking_decoder_users': blocking_decoder_users(users),
+                'stock_driver_path': True}
 
     def prepare(self):
         if self.prepared:
             raise RuntimeError('Already prepared')
         self.decoder, _ = stock_guard()
         self.stock_client()
+        self.stock_identity = file_identity(CLIENT)
         original = CLIENT.read_bytes()
         candidate = make_client(original)
         self.directory = pathlib.Path(tempfile.mkdtemp(prefix='steam-frame-stock72-', dir='/run'))
@@ -190,9 +224,13 @@ class Session:
         if rdev != self.decoder:
             raise RuntimeError(f'Decoder device identity changed (prepared {self.decoder}, current {rdev}); stop and inspect')
         users = self.decoder_users(rdev)
+        blockers = blocking_decoder_users(users)
+        if blockers:
+            raise RuntimeError('Decoder is in use by VRLink or an unknown process; stop stream first: ' + json.dumps(blockers)[:600])
         if users:
-            raise RuntimeError('Decoder is in use; stop stream first: ' + json.dumps(users)[:600])
-        # A separate, short-lived descriptor only while the decoder is idle.
+            require_shared_decoder()
+        # Query only. The stock module is never reloaded or reconfigured,
+        # and the Steam UI's independent decoder context is left untouched.
         formats = command(['v4l2-ctl', '-d', str(DECODER), '--list-formats-out'])
         if "'AV01'" not in formats:
             raise RuntimeError('Stock decoder no longer advertises AV1')

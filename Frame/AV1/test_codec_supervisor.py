@@ -174,32 +174,38 @@ class SessionLifecycleTests(unittest.TestCase):
   instance=object.__new__(service.Supervisor)
   instance.status={'target_mbps':300,'fps':90};instance.pid=0;instance.watch=None;instance.original_frame_rate=None
   return instance
- def test_wait_decoder_idle_polls_until_released(self):
+ def test_wait_decoder_available_polls_until_released(self):
   instance=self.make()
-  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}]}
-  idle={'open_decoder_users':[]}
+  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}],'blocking_decoder_users':[{'pid':73,'comm':'vrlink'}]}
+  idle={'open_decoder_users':[],'blocking_decoder_users':[]}
   with patch.object(instance,'action',side_effect=[busy,idle]) as action,patch.object(instance,'update') as update,patch.object(service.time,'sleep'):
-   self.assertEqual(instance.wait_decoder_idle(),idle)
+   self.assertEqual(instance.wait_decoder_available(),idle)
   self.assertEqual(action.call_count,2);update.assert_called_once()
- def test_wait_decoder_idle_timeout_records_blockers(self):
+ def test_wait_decoder_available_accepts_verified_background_context(self):
   instance=self.make()
-  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}]}
+  ui={'open_decoder_users':[{'pid':3069,'decoder_user':'steamwebhelper'}],'blocking_decoder_users':[]}
+  with patch.object(instance,'action') as action,patch.object(instance,'update') as update:
+   self.assertEqual(instance.wait_decoder_available(ui),ui)
+  action.assert_not_called();update.assert_not_called()
+ def test_wait_decoder_available_timeout_records_blockers(self):
+  instance=self.make()
+  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}],'blocking_decoder_users':[{'pid':73,'comm':'vrlink'}]}
   with tempfile.TemporaryDirectory() as directory:
    instance.directory=pathlib.Path(directory)
    with patch.object(instance,'update'),patch.object(instance,'action') as action:
     with self.assertRaisesRegex(RuntimeError,'vrlink'):
-     instance.wait_decoder_idle(busy,seconds=0,stop_error='Stop rejected')
+     instance.wait_decoder_available(busy,seconds=0,stop_error='Stop rejected')
    action.assert_not_called()
    recorded=json.loads((instance.directory/'decoder-blockers.json').read_text())
    self.assertEqual(recorded['open_decoder_users'],busy['open_decoder_users'])
    self.assertEqual(recorded['cef_stop_error'],'Stop rejected')
- def test_wait_decoder_idle_refuses_missing_inventory(self):
+ def test_wait_decoder_available_refuses_missing_inventory(self):
   with self.assertRaisesRegex(RuntimeError,'inventory unavailable'):
-   self.make().wait_decoder_idle({})
+   self.make().wait_decoder_available({})
  def test_busy_decoder_blocks_before_host_settings_and_mount(self):
   instance=self.make();instance.stock72=True
-  receiver={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[{'pid':73}]}
-  with patch.object(instance,'update'),patch.object(instance,'cef',side_effect=RuntimeError('Stop rejected')),       patch.object(instance,'stop_server'),patch.object(instance,'action',return_value={'inventory':receiver}) as action,       patch.object(instance,'wait_decoder_idle',side_effect=RuntimeError('busy')) as wait,       patch.object(instance,'frame_rate') as rate,patch.object(instance,'save_host_settings') as save:
+  receiver={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[{'pid':73}],'blocking_decoder_users':[{'pid':73}]}
+  with patch.object(instance,'update'),patch.object(instance,'cef',side_effect=RuntimeError('Stop rejected')),       patch.object(instance,'stop_server'),patch.object(instance,'action',return_value={'inventory':receiver}) as action,       patch.object(instance,'wait_decoder_available',side_effect=RuntimeError('busy')) as wait,       patch.object(instance,'frame_rate') as rate,patch.object(instance,'save_host_settings') as save:
    with self.assertRaisesRegex(RuntimeError,'busy'):instance.switch('AV1',100,90)
   wait.assert_called_once_with(receiver,stop_error='Stop rejected')
   action.assert_called_once_with('rollback');rate.assert_not_called();save.assert_not_called()

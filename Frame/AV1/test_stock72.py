@@ -123,6 +123,55 @@ class Stock72Tests(unittest.TestCase):
                 session.client_av1()
             command.assert_not_called()
 
+    def test_decoder_classification_checks_vrlink_inode_before_ui_name(self):
+        process = pathlib.Path('/proc/3069')
+        with patch.object(stock, 'file_identity', return_value=(1, 2)), \
+             patch.object(stock.os, 'readlink', return_value='/steam/bin/steamwebhelper') as link:
+            self.assertEqual(stock.decoder_user_kind(process, 'steamwebhelper', (1, 2), (1, 3)), 'stock-vrlink')
+            link.assert_not_called()
+        with patch.object(stock, 'file_identity', return_value=(1, 3)):
+            self.assertEqual(stock.decoder_user_kind(process, 'steamwebhelper', (1, 2), (1, 3)), 'trial-vrlink')
+        with patch.object(stock, 'file_identity', return_value=(1, 4)), \
+             patch.object(stock.os, 'readlink', return_value='/steam/bin/steamwebhelper'):
+            self.assertEqual(stock.decoder_user_kind(process, 'steamwebhelper', (1, 2), (1, 3)), 'steamwebhelper')
+        with patch.object(stock, 'file_identity', return_value=(1, 4)), \
+             patch.object(stock.os, 'readlink', return_value='/steam/bin/something-else'):
+            self.assertEqual(stock.decoder_user_kind(process, 'steamwebhelper', (1, 2), (1, 3)), 'unknown')
+
+    def test_shared_ui_context_permitted_only_on_m2m_decoder(self):
+        session = stock.Session()
+        session.prepared = True
+        session.decoder = 7
+        ui = {'pid': 3069, 'comm': 'steamwebhelper', 'decoder_user': 'steamwebhelper'}
+        with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
+             patch.object(session, 'stock_client'), \
+             patch.object(session, 'decoder_users', return_value=[ui]), \
+             patch.object(stock, 'command', side_effect=['Device Caps : 0x04204000\n', "'AV01'"]) as command:
+            self.assertTrue(session.load_av1()['bound'])
+            self.assertEqual(command.call_args_list[0].args[0][-1], '--info')
+            self.assertEqual(command.call_args_list[1].args[0][-1], '--list-formats-out')
+        with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
+             patch.object(session, 'stock_client'), \
+             patch.object(session, 'decoder_users', return_value=[ui]), \
+             patch.object(stock, 'command', return_value='Capabilities : 0x84204000\nDevice Caps : 0x04000000\n') as command:
+            with self.assertRaisesRegex(RuntimeError, 'shared multiplanar'):
+                session.load_av1()
+            command.assert_called_once()
+
+    def test_ui_context_does_not_allow_existing_vrlink_or_unknown_user(self):
+        session = stock.Session()
+        session.prepared = True
+        session.decoder = 7
+        ui = {'pid': 3069, 'comm': 'steamwebhelper', 'decoder_user': 'steamwebhelper'}
+        for kind in ('stock-vrlink', 'trial-vrlink', 'unknown', None):
+            with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
+                 patch.object(session, 'stock_client'), \
+                 patch.object(session, 'decoder_users', return_value=[ui, {'pid': 73, 'decoder_user': kind}]), \
+                 patch.object(stock, 'command') as command:
+                with self.assertRaisesRegex(RuntimeError, 'in use.*73'):
+                    session.load_av1()
+                command.assert_not_called()
+
     def test_changed_decoder_identity_is_distinct_from_busy_decoder(self):
         session = stock.Session()
         session.prepared = True
