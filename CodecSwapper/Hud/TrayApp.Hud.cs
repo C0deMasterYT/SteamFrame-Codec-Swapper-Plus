@@ -133,7 +133,7 @@ public sealed partial class TrayApp
         var sample = _lastSample;
         var tray = _controller.Current;
         var status = tray.State is TrayState.Error or TrayState.Waiting ? tray.Message : "";
-        return new(sample?.SteamVrRunning ?? false, _av1Status.Live ? "AV1" : sample?.Codec ?? "—", _av1Status.Live ? _av1Status.State == "ready" : sample?.CodecVerified ?? false,
+        return new(sample?.SteamVrRunning ?? false, sample?.Codec ?? "—", sample?.CodecVerified ?? false,
             sample?.Mbps is { } mbps ? Math.Round(mbps) : null, sample?.Fps is { } fps ? Math.Round(fps, 1) : null, CurrentProfile.ManualMbps, tray.IsArmed,
             _busy || tray.State is TrayState.Arming or TrayState.Disarming, status, CurrentProfile.RateControl, CurrentProfile.Preset, CurrentProfile.VbvFrames,
             false, "left", HudView.Pack(_statsService.Sampler.History), HudAverage(), HudEncoder(sample), HudHealth(sample), "",
@@ -143,15 +143,30 @@ public sealed partial class TrayApp
     /// <summary>The stream width is read from the settings file (or SteamVR) every couple of seconds while the HUD runs.</summary>
     private void RefreshHudWidth()
     {
-        if (_hud is not { Running: true } || Environment.TickCount64 - _hudWidthReadAt < 2000) return;
+        if ((_hud is not { Running: true } && _profileWindow is not { Visible: true }) ||
+            Environment.TickCount64 - _hudWidthReadAt < 2000) return;
         _hudWidthReadAt = Environment.TickCount64;
         _ = ReadHudWidthAsync();
     }
 
     private async Task ReadHudWidthAsync()
     {
-        try { if (await StreamWidth.ReadAsync(_paths) is int width && width > 0) _hudWidth = width; }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException) { /* shown again at the next read */ }
+        try
+        {
+            if (await StreamWidth.ReadAsync(_paths) is int width && width > 0) _hudWidth = width;
+            if (_steamVrSeen && !_busy)
+            {
+                var live = await Task.Run(() => OpenVrSettings.Read(_paths));
+                if (_busy) return;
+                _linksAllowed = live.MultipleLinks;
+                _liveAuto = live.Automatic;
+                _liveAutoUntil = Environment.TickCount64 + 4500;
+                if (_display) await ReadDisplayAsync();
+            }
+            else _linksAllowed = _liveAuto = null;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        { _linksAllowed = _liveAuto = null; }
     }
 
     // The same readouts as the monitor window, as one line each.
@@ -255,7 +270,15 @@ public sealed partial class TrayApp
             ? Review(app.ActiveCodec, app.CurrentProfile with { ManualMbps = mbps, Automatic = false })
             : app.RunLatestAsync(() => app.ChangeTargetAsync(mbps));
 
-        public Task SetWidthAsync(int width) => app.RunLatestAsync(async () => { await app.ChangeWidthAsync(StreamWidth.Snapped(width)); app._hudWidth = StreamWidth.Snapped(width); });
+        public Task SetWidthAsync(int width)
+        {
+            if (app._busy || app.ActiveCodec == StreamCodec.Av1) return Task.CompletedTask;
+            app.Edit(app.ActiveCodec, app.CurrentProfile);
+            var requested = StreamWidth.Snapped(width);
+            app.ProfileAction("width", app.ActiveCodec == StreamCodec.H264 ? Math.Min(requested, StreamWidth.H264Limit) : requested);
+            app.PushHudView();
+            return OpenProfilesAsync();
+        }
 
         public Task ResetCountersAsync() { app._healthReader?.ResetCounters(); return Task.CompletedTask; }
 

@@ -3,6 +3,27 @@ import io,json,os,pathlib,queue,sys,tempfile,threading,unittest,uuid
 from unittest.mock import MagicMock,Mock,patch
 import codec_supervisor as service
 class CodecProtocolTests(unittest.TestCase):
+ def test_live_sample_uses_completed_output_and_checks_pid(self):
+  instance=object.__new__(service.Supervisor);instance.pid=11
+  state=dict(pid=11,locks=67,encodes=72,bytes=2219,bitstream_bit_depth=10,errors=0,unrelated='ignored')
+  with patch.object(instance,'stats',return_value=state),patch.object(instance,'update') as update:
+   instance.sample_output()
+   sample=update.call_args.kwargs['output_sample']
+   self.assertEqual(sample['locks'],67)
+   self.assertEqual(sample['bytes'],2219)
+   self.assertNotIn('unrelated',sample)
+   state['pid']=12;instance.sample_output()
+   self.assertEqual(update.call_count,1)
+ def test_av1_releases_the_resident_driver_before_hevc_start(self):
+  instance=object.__new__(service.Supervisor);instance.av1_reservation=None
+  kernel=MagicMock();kernel.CreateEventW.return_value=123
+  with patch.object(service.c,'WinDLL',return_value=kernel):
+   instance.reserve_av1(True);instance.reserve_av1(True)
+   kernel.CreateEventW.assert_called_once()
+   self.assertEqual(instance.av1_reservation,123)
+   instance.reserve_av1(False);instance.reserve_av1(False)
+   kernel.CloseHandle.assert_called_once_with(123)
+   self.assertIsNone(instance.av1_reservation)
  def test_supported_modes_and_rates(self):
   for codec in service.MODES:
    for fps in (90,120):service.validate_mode(codec,100,fps)
@@ -398,9 +419,11 @@ class SessionLifecycleTests(unittest.TestCase):
    stop.assert_not_called()
  def test_stock72_480_mbps_10bit_install_args(self):
   instance=self.make();instance.stock72=True;instance.gop_seconds=1;instance.output_bit_depth=10
+  instance.encoder_options=service.encoder_options(dict(preset=4,vbv_frames=16,multipass=2,cbr=1))
   instance.steam=pathlib.Path('Steam');instance.backend=pathlib.Path('CodecLab/Backend')
   with patch.object(service.subprocess,'Popen'),patch.object(service.subprocess,'run',return_value=MagicMock(returncode=0)) as run,patch.object(instance,'server_pid',return_value=42),patch.object(service,'ProcessWatch'):
    instance.start_server('AV1',480,90)
+  self.assertEqual(run.call_args.args[0][11:],['4','16','2','1'])
   self.assertEqual(run.call_args.args[0][3:11],['install','480000000','480000000','0','90','1','1','10'])
  def test_stock72_10bit_sequence_and_capture(self):
   for depth,ctx in ((10,{'contexts':[{'output':{'fourcc':'AV01'},'capture':{'fourcc':'Q10C'}}]}),(10,{'contexts':[],'query_error':'pidfd_getfd errno 1'}),(8,{})):

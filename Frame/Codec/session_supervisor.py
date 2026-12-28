@@ -303,7 +303,8 @@ class Supervisor:
   except Exception:pass
  def current_refresh(self):
   rate=self.read_settings().get('steamvr',{}).get('preferredRefreshRate')
-  if type(rate) is float and rate.is_integer():rate=int(rate)
+  # SteamVR can persist 90 Hz as 90.00000762939453 after a codec switch.
+  if type(rate) is float:rate=next((hz for hz in RATES if abs(rate-hz)<.01),None)
   if type(rate) is not int or rate not in RATES:
    raise RuntimeError('The SteamVR refresh rate is not one of '+', '.join(map(str,RATES))+' Hz. Set it in SteamVR.')
   return rate

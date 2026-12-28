@@ -433,6 +433,14 @@ class Supervisor:
   raise RuntimeError('PC codec installation timed out.')
  def stats(self,action='stats'):
   return json.loads(self.command([self.backend/'trial_control.exe',self.pid,self.backend/'SteamFrameAV1Backend.dll',action],timeout=12))
+ def sample_output(self):
+  # Read counters from the AV1 owner only. No second monitor is installed.
+  # Missing evidence expires on the consumer instead of reusing a stale rate.
+  state=self.stats()
+  if state['pid']!=self.pid:return
+  keys=('locks','bytes','errors','average_bps','peak_bps','bitstream_bit_depth','last_frame_bytes','last_frame_avg_qp')
+  sample={key:state.get(key,0) for key in keys}
+  self.update(output_sample=dict(sample,observed_epoch=time.time(),timestamp=time.monotonic(),pid=self.pid))
  def check_encoder_errors(self,state,codec,target,fps):
   if not state['errors']:return
   # Preserve the counter-only diagnosis before recovery destroys the encoder.
@@ -667,6 +675,7 @@ class Supervisor:
    self.phase='host settings';self.load_host_state()
    self.switch(self.config['initial_codec'],self.config['target_mbps'],self.config['fps'])
    soft=time.monotonic()+SOFT_LIMIT;hard=self.root_started+ROOT_LIFETIME-RESTORE_MARGIN;expiring=False
+   next_sample=0
    while time.monotonic()<hard:
     if self.root.poll() is not None:raise RuntimeError('Frame administrator session ended.')
     for path in sorted(self.requests.glob('request-*.json')):
@@ -692,6 +701,10 @@ class Supervisor:
     if self.pid and not self.server_alive():
      # SteamVR exited. Restore without relaunching it unless it was already started again.
      self.restart_on_close=bool(self.server_pid());break
+    if self.status.get('state')=='ready' and self.status.get('active_codec')=='AV1' and time.monotonic()>=next_sample:
+     try:self.sample_output()
+     except (OSError,ValueError,KeyError,RuntimeError,subprocess.TimeoutExpired):pass
+     next_sample=time.monotonic()+.9
     if time.monotonic()>=soft:
      if not self.experimental:break
      if not expiring:

@@ -99,6 +99,13 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
         return null;
     }
 
+    public Task AutomaticWidthAsync() => Task.Run(() =>
+    {
+        var values = new Dictionary<string, object?> { ["automaticStreamFormatWidth"] = true };
+        if (OpenVrSettings.IsRunning) OpenVrSettings.Apply(paths, values);
+        else WriteValues(paths.Config, values, checkRunning: true);
+    });
+
     public Task ApplyPolicyAsync(StreamProfile profile) => Task.Run(() =>
     {
         var values = PolicyValues(profile);

@@ -116,6 +116,21 @@ public static partial class OpenVrSettings
     });
 
 
+    public static (bool? Sharpen, int? Strength, bool? Graphs, bool? Qos) ReadDisplayControls(SteamPaths paths) =>
+        Session<(bool?, int?, bool?, bool?)>(paths, table =>
+        {
+            bool? Flag(string name)
+            {
+                int error = 0;
+                var value = Function<GetBool>(table, 5)(Section, name, ref error);
+                return error == 0 ? value : null;
+            }
+            int result = 0;
+            var strength = Function<GetFloat>(table, 7)(Section, "sharpeningStrength", ref result);
+            int? percent = result == 0 && strength is >= 0 and <= 1 ? (int)Math.Round(strength * 100) : null;
+            return (Flag("useSharpening"), percent, Flag("showAdvancedGraphs"), Flag("enableQoS"));
+        });
+
     /// <summary>Explicitly asks Valve to reconfigure, preserving the latest target and every other stream setting.</summary>
     public static void RefreshEncoder(SteamPaths paths) => Session(paths, table =>
     {

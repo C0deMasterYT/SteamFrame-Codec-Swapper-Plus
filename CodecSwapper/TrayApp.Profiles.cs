@@ -11,6 +11,21 @@ public sealed partial class TrayApp
     private string _profileNotice = "";
     private long _followAfter;
     private int? _driverLimit;
+    private int? _pendingWidth;
+    private bool? _linksAllowed;
+    private bool? _liveAuto;
+    private long _liveAutoUntil;
+    private bool _display;
+    private (bool? Sharpen, int? Strength, bool? Graphs, bool? Qos) _displayValues;
+    private DisplayView DisplayState()
+    {
+        var stats = _lastSample;
+        string output = stats is { CodecVerified: true, Mbps: double mbps } && DateTimeOffset.Now - stats.At < TimeSpan.FromSeconds(4)
+            ? $"{stats.Codec}    {mbps:0.0} Mbps encoded    {stats.Fps:0.0} fps    {stats.EncodeErrors} encoder errors"
+            : "Live encoder output unavailable. Open the stream monitor or enable the HUD to sample.";
+        return new(_hudSettings.Enabled, !_hudSettings.IsLeft, _hudSettings.AutoShow, _statsService.Recording,
+            _displayValues.Sharpen, _displayValues.Strength, _displayValues.Graphs, _displayValues.Qos, output);
+    }
     private bool _reading;
     private StreamCodec ActiveCodec => _av1Status.Live ? StreamCodec.Av1 :
         _controller.Current.IsArmed ? StreamCodec.H264 : StreamCodec.Hevc;
@@ -23,7 +38,15 @@ public sealed partial class TrayApp
         var blocked = _av1Status.Orphaned || _av1Status.Stale;
         var notice = blocked ? _av1Status.Message : _profileNotice;
         return new(ActiveCodec, selected, draft, saved, _busy || _av1Status.Busy,
-            _av1Trial.UsesStock72 && _av1Trial.IsPackaged(out _), blocked, _driverLimit, notice, _hudWidth);
+            _av1Trial.UsesStock72 && _av1Trial.IsPackaged(out _), blocked, _driverLimit, notice,
+            ActiveCodec == StreamCodec.H264 ? Math.Min(_hudWidth, StreamWidth.H264Limit) : _hudWidth, _pendingWidth, _linksAllowed, _display ? DisplayState() : null);
+    }
+
+    private Task<EncoderSnapshot> ReadStreamOutputAsync()
+    {
+        var status = _av1Trial.ReadStatus();
+        if (status.Live || status.Orphaned || status.Stale) return Task.FromResult(_av1Trial.ReadOutput(status));
+        return _probe.GetSnapshotAsync();
     }
 
     private async Task ReadCapAsync()
@@ -60,7 +83,8 @@ public sealed partial class TrayApp
             var av1 = _av1Trial.ReadStatus();
             if (av1.Live || av1.Orphaned || av1.Stale) return;
             if (_av1Status.Live) _profileNotice = av1.Message;
-            if (Environment.TickCount64 >= _followAfter && LiveBitrate.ReadAutomatic(_paths.Config) is bool automatic &&
+            var liveAuto = _steamVrSeen && Environment.TickCount64 < _liveAutoUntil ? _liveAuto : null;
+            if (Environment.TickCount64 >= _followAfter && (liveAuto ?? LiveBitrate.ReadAutomatic(_paths.Config)) is bool automatic &&
                 automatic != _preferences.AutomaticBandwidth)
             {
                 _preferences.AutomaticBandwidth = automatic;
@@ -80,6 +104,7 @@ public sealed partial class TrayApp
 
     private void ShowProfiles(StreamCodec? codec = null, StreamProfile? draft = null)
     {
+        _display = false;
         if (codec is { } selection) Edit(selection, draft ?? _preferences.Profile(selection));
         if (_profileWindow is null || _profileWindow.IsDisposed)
             _profileWindow = new ProfileWindow(ProfileView, ProfileAction);
@@ -90,6 +115,8 @@ public sealed partial class TrayApp
 
     private void Edit(StreamCodec codec, StreamProfile profile)
     {
+        _display = false;
+        if (codec != (_editing ?? ActiveCodec)) _pendingWidth = null;
         _editing = codec;
         _draft = profile;
         _profileNotice = "";
@@ -98,10 +125,22 @@ public sealed partial class TrayApp
     private void ProfileAction(string key, int value)
     {
         if (_busy || _exiting) return;
+        if (key == "page")
+        {
+            _display = value == 1;
+            if (_display) _ = ReadDisplayAsync();
+            return;
+        }
         var view = ProfileView();
+        if (view.Display != null)
+        {
+            if (!view.Blocked) _ = RunAsync(() => ChangeDisplayAsync(key, value));
+            return;
+        }
         if (key == "discard")
         {
-            _editing = null; _draft = null; _profileNotice = "";
+            _pendingWidth = null; _editing = null; _draft = null; _profileNotice = "";
+            _rateMenu.Text = "Stream and encoder settings…";
             return;
         }
         if (key == "later")
@@ -125,13 +164,55 @@ public sealed partial class TrayApp
             if (codec != view.Selected) Edit(codec, _preferences.Profile(codec));
             return;
         }
-        if (key == "width" && view.Selected != StreamCodec.Av1)
+        if (key == "width")
         {
-            _ = RunAsync(() => ChangeWidthAsync(StreamWidth.Snapped(value)));
+            if (view.Active != view.Selected || view.Selected == StreamCodec.Av1) return;
+            if (value == 0 && view.Selected != StreamCodec.Hevc) return;
+            if (value != 0 && (value != StreamWidth.Snapped(value) ||
+                (view.Selected == StreamCodec.H264 && value > StreamWidth.H264Limit))) return;
+            _pendingWidth = value;
+            _profileNotice = "Width change pending. Steam Link may need to restart the stream.";
             return;
         }
         var next = ProfilePanel.Change(view, key, value);
         if (next.Valid && next != view.Profile) Edit(view.Selected, next);
+    }
+
+    private async Task ReadDisplayAsync()
+    {
+        try { _displayValues = await Task.Run(() => OpenVrSettings.ReadDisplayControls(_paths)); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        { _displayValues = default; }
+    }
+
+    private async Task ChangeDisplayAsync(string key, int value)
+    {
+        bool on = value == 1;
+        switch (key)
+        {
+            case "record": if (_statsService.Recording != on) ToggleRecording(); return;
+            case "counters": _healthReader?.ResetCounters(); return;
+            case "hud": _hudSettings.Enabled = on; break;
+            case "autoshow": _hudSettings.AutoShow = on; break;
+            case "hand": _hudSettings.Hand = on ? "right" : "left"; break;
+            default:
+                Dictionary<string, object?> changes = key switch
+                {
+                    "sharpen" => new() { ["useSharpening"] = on },
+                    "strength" when _displayValues.Strength is int percent =>
+                        new() { ["sharpeningStrength"] = Math.Clamp(percent + Math.Sign(value) * 5, 0, 100) / 100.0 },
+                    "graphs" => new() { ["showAdvancedGraphs"] = on },
+                    "qos" => new() { ["enableQoS"] = on },
+                    _ => new()
+                };
+                if (changes.Count == 0) return;
+                await Task.Run(() => OpenVrSettings.Apply(_paths, changes));
+                await ReadDisplayAsync();
+                _profileNotice = "SteamVR accepted the setting.";
+                return;
+        }
+        SaveHud();
+        ApplyHudEnabled();
     }
 
     private async Task ApplyProfileAsync(ProfileView view)
@@ -139,6 +220,11 @@ public sealed partial class TrayApp
         var next = view.Profile;
         var selected = view.Selected;
         var before = _av1Trial.ReadStatus();
+        if (before.Live && before.Stale && view.Selected == StreamCodec.Hevc)
+        {
+            await EndAv1TrialAsync();
+            return;
+        }
         if (before.Orphaned || before.Stale || before.Busy || before.Live != (view.Active == StreamCodec.Av1))
             throw new InvalidOperationException("The codec session changed. Check its status and try again. " + before.Message);
         if (_controller.Current.State is TrayState.Arming or TrayState.Disarming || _reading)
@@ -186,11 +272,13 @@ public sealed partial class TrayApp
                 if (before.Live) await EndAv1TrialAsync();
                 EnsureNoAv1Trial();
                 if (selected == StreamCodec.Hevc && _controller.Current.IsArmed) await DisarmAsync();
-                await ApplyLegacyProfileAsync(view);
+                // A simple return from AV1 has already restored the saved settings. Keep external edits.
+                if (!before.Live || selected != StreamCodec.Hevc || next != view.Saved)
+                    await ApplyLegacyProfileAsync(view);
             }
             _preferences.StoreProfile(selected, next);
             await _preferences.SaveAsync(AppData.SettingsPath);
-            _editing = null; _draft = null;
+            _pendingWidth = null; _editing = null; _draft = null;
             _rateMenu.Text = "Stream and encoder settings…";
             if (selected != StreamCodec.Av1) _profileNotice = "Settings saved.";
             await ReadCapAsync();
@@ -219,11 +307,23 @@ public sealed partial class TrayApp
                 if (!await _controller.ArmAsync(AskPassword, ConfirmPatch)) throw new OperationCanceledException();
             }
             await _liveBitrate.ApplyPolicyAsync(profile);
-            if (!profile.Automatic)
+            var targetChanged = view.Active != view.Selected || profile.Automatic != view.Saved.Automatic ||
+                profile.ManualMbps != view.Saved.ManualMbps;
+            if (!profile.Automatic && targetChanged)
                 await _controller.ChangeTargetAsync(profile.ManualMbps, AskPassword, ConfirmPatch);
+            else if (view.EncoderChanged && view.Selected == StreamCodec.Hevc && !profile.Automatic)
+                await _controller.ApplyEncoderOptionsAsync();
+            if (view.PendingWidth is int width)
+            {
+                if (width == 0) await _liveBitrate.AutomaticWidthAsync();
+                else await ChangeWidthAsync(width, confirmed: true);
+                await ReadHudWidthAsync();
+            }
             if (!switchToH264 && view.EncoderChanged && view.Selected == StreamCodec.H264)
                 await _controller.ApplyEncoderOptionsAsync();
-            else if (view.LinksChanged && OpenVrSettings.IsRunning && view.Active == view.Selected)
+            else if ((view.LinksChanged || view.PendingWidth == 0 ||
+                (view.EncoderChanged && profile.Automatic && view.Selected == StreamCodec.Hevc)) &&
+                OpenVrSettings.IsRunning && view.Active == view.Selected)
             {
                 var stream = new FrameStreamControl(_preferences);
                 if (await stream.StopAsync())

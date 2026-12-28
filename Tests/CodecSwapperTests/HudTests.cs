@@ -754,7 +754,7 @@ public sealed class HudControllerTests
     }
 
     [Fact]
-    public void The_slider_marks_350_and_a_click_near_the_mark_lands_exactly_on_it()
+    public void The_slider_preserves_the_chosen_value_near_the_350_mark()
     {
         Assert.Equal(350, HudPanel.SliderValue(HudPanel.SliderX(350)));
         Assert.Equal(338, HudPanel.SliderValue(HudPanel.SliderX(338)));
@@ -896,7 +896,7 @@ public sealed class HudControllerTests
         Assert.Equal(TrayController.MinimumMbps, HudPanel.SliderValue(-50));
         Assert.Equal(TrayController.MaximumMbps, HudPanel.SliderValue(HudPanel.Width + 50));
         foreach (var x in new[] { 100f, 217f, 333f, 480f }) Assert.Equal(0, HudPanel.SliderValue(x) % HudPanel.BitrateStep);
-        // Close to a multiple of 50 the value sits on it, like the tray's slider; between them it moves in 5 Mbps steps.
+        // A value near a tick stays at the chosen integer.
         foreach (var mbps in new[] { 100, 250, 300, 450, 500 }) Assert.Equal(Math.Min(500, mbps + 7), HudPanel.SliderValue(HudPanel.SliderX(mbps + 7)));
         Assert.Equal(293, HudPanel.SliderValue(HudPanel.SliderX(293)));
         Assert.Equal(285, HudPanel.SliderValue(HudPanel.SliderX(285)));

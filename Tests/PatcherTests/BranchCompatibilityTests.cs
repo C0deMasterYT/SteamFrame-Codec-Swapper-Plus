@@ -27,6 +27,32 @@ public sealed class BranchCompatibilityTests
         Assert.Throws<InvalidDataException>(() => BitratePatcher.WithAutoCeiling(original, plan));
     }
 
+    [Fact]
+    public async Task Local_driver_can_upgrade_restore_and_downgrade_without_touching_the_source()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = Environment.GetEnvironmentVariable("SLVR_PATCHER_LOCAL_FIXTURE");
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+            Assert.Skip("Set SLVR_PATCHER_LOCAL_FIXTURE to an original supported driver for a local round trip.");
+        var original = await File.ReadAllBytesAsync(source!, ct);
+        var root = Directory.CreateTempSubdirectory("codec-ceiling-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "driver_vrlink.dll");
+            await File.WriteAllBytesAsync(path, original, ct);
+            var patcher = new BitratePatcher(PatchManifest.LoadSupported(), () => false);
+            foreach (int ceiling in new[] { 500, 1000, 500 })
+            {
+                var applied = ceiling == 500 ? await patcher.ApplyAsync(path, ct) : await patcher.ApplyAutoAsync(path, ct);
+                Assert.Equal(ceiling, applied.InstalledCapMbps);
+                Assert.True((await patcher.InspectAsync(path, ct)).CanRestore);
+                Assert.False((await patcher.RestoreAsync(path, ct)).IsPatched);
+                Assert.Equal(original, await File.ReadAllBytesAsync(path, ct));
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
     // Set SLVR_PATCHER_EMBEDDED_FIXTURE to an unpatched driver_vrlink.dll of build 26389675 (SHA-256 f3d287ef...).
     [Fact]
     public async Task The_recompiled_beta_layout_is_discovered_and_round_trips()

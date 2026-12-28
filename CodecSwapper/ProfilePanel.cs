@@ -4,16 +4,19 @@ using SteamFrame.Core;
 
 namespace CodecSwapper;
 
+public sealed record DisplayView(bool Hud, bool Right, bool AutoShow, bool Recording,
+    bool? Sharpen, int? Strength, bool? Graphs, bool? Qos, string Output);
+
 public sealed record ProfileView(StreamCodec Active, StreamCodec Selected, StreamProfile Profile, StreamProfile Saved,
-    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width)
+    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width, int? PendingWidth = null, bool? LinksAllowed = null, DisplayView? Display = null)
 {
     public bool EncoderChanged => Profile.RateControl != Saved.RateControl || Profile.Preset != Saved.Preset ||
         Profile.VbvFrames != Saved.VbvFrames || Profile.MultiPass != Saved.MultiPass;
     public bool LinksChanged => Profile.MultipleLinks.HasValue && Profile.MultipleLinks != Saved.MultipleLinks;
     public bool FullRestart => Active == StreamCodec.Av1 || Selected == StreamCodec.Av1;
-    public bool Restart => FullRestart || Selected != Active || LinksChanged || (Selected == StreamCodec.H264 && EncoderChanged);
+    public bool Restart => PendingWidth.HasValue || FullRestart || Selected != Active || LinksChanged || (EncoderChanged && (Selected == StreamCodec.H264 || Profile.Automatic));
     public bool CanApply => !Busy && !Blocked && Profile.Valid && (Selected != StreamCodec.Av1 || Av1Available) &&
-        (Selected != Active || Profile != Saved);
+        (PendingWidth.HasValue || Selected != Active || Profile != Saved);
     public string ActionLabel => !Restart ? "Apply" : FullRestart ? "Restart SteamVR" : "Restart stream";
 }
 
@@ -56,6 +59,23 @@ public static class ProfilePanel
             for (int i = 0; i < labels.Length; ++i)
                 result.Add(new(key, i + offset, new(x + i * span, y, span - 8, 48), labels[i], selected == i + offset, enabled));
         }
+        result.Add(new("page", v.Display == null ? 1 : 0, new(779, 16, 243, 48),
+            v.Display == null ? "Display & HUD" : "Back to codecs", false, !v.Busy));
+        if (v.Display is { } display)
+        {
+            int Index(bool? flag) => flag == null ? -1 : flag.Value ? 1 : 0;
+            Row(94, "sharpen", Index(display.Sharpen), ["Off", "On"]);
+            result.Add(new("strength", -1, new(Left, 154, 76, 48), "−", false, enabled && display.Strength is > 0));
+            result.Add(new("strength", 1, new(Left + 220, 154, 76, 48), "+", false, enabled && display.Strength is < 100));
+            Row(214, "graphs", Index(display.Graphs), ["Off", "On"]);
+            Row(274, "qos", Index(display.Qos), ["Off", "On"]);
+            Row(350, "hud", Index(display.Hud), ["Hidden", "Visible"]);
+            Row(410, "hand", Index(display.Right), ["Left", "Right"]);
+            Row(470, "autoshow", Index(display.AutoShow), ["Off", "On"]);
+            Row(530, "record", Index(display.Recording), ["Off", "Record stats"]);
+            result.Add(new("counters", 0, new(38, 764, 285, 58), "Reset frame counters", false, enabled));
+            return result;
+        }
         Row(94, "codec", (int)v.Selected, ["HEVC", "H.264", "AV1"]);
         Row(154, "auto", p.Automatic ? 1 : 0, ["Manual", "Auto · Steam Link"]);
         result.Add(new("step", -1, new(Left, 214, 62, 48), "−", false, enabled && !p.Automatic));
@@ -74,9 +94,11 @@ public static class ProfilePanel
         }
         else if (v.Active == v.Selected && v.Width > 0)
         {
+            if (v.Selected == StreamCodec.Hevc)
+                result.Add(new("width", 0, new(576, 530, 211, 48), "Auto width", v.PendingWidth == 0, enabled));
             foreach (var dir in new[] { -1, 1 })
             {
-                var width = v.Width + dir * StreamWidth.Step;
+                var width = (v.PendingWidth is > 0 ? v.PendingWidth.Value : v.Width) + dir * StreamWidth.Step;
                 var max = v.Selected == StreamCodec.H264 ? StreamWidth.H264Limit : StreamWidth.Maximum;
                 result.Add(new("width", width, new(dir < 0 ? Left : Left + 220, 530, 76, 48), dir < 0 ? "−" : "+", false,
                     enabled && width >= StreamWidth.Minimum && width <= max));
@@ -126,20 +148,30 @@ public static class ProfilePanel
         g.DrawString("Codec Swapper", title, Brushes.White, 34, 23);
         var state = v.Blocked ? "Check recovery" : "Selected  " + Name(v.Active);
         g.DrawString(state, body, active, 354, 31);
-        g.DrawString(v.DriverCap is int cap ? $"Driver limit  {cap:N0} Mbps" : "Driver limit  ·  unverified", small, muted, 748, 34);
+        g.DrawString(v.DriverCap is int cap ? $"Limit {cap:N0} Mbps" : "Limit unknown", small, muted, 593, 34);
         g.FillRectangle(normal, 38, 75, 984, 2);
         g.FillRectangle(normal, 38, 335, 984, 2);
         void Label(int y, string label, int x = 36) => g.DrawString(label, body, Brushes.White, x, y + 8);
-        Label(94, "Video codec"); Label(154, "Bitrate");
-        Label(214, p.Automatic ? "Automatic" : $"{p.ManualMbps} Mbps");
-        Label(274, "Multi-link"); Label(350, "Rate control"); Label(410, "NVENC preset");
-        Label(470, "VBV buffer"); Label(470, $"{p.VbvFrames} frames", 351); Label(470, "Multipass", 565);
-        if (av1) { Label(530, "AV1 output"); Label(530, "GOP", 565); }
+        if (v.Display is { } display)
+        {
+            Label(94, "Sharpening"); Label(154, "Strength");
+            Label(154, display.Strength.HasValue ? $"{display.Strength}%" : "—", 367);
+            Label(214, "Advanced graphs"); Label(274, "Network QoS");
+            Label(350, "Wrist HUD"); Label(410, "Controller"); Label(470, "Show on start"); Label(530, "Stream log");
+        }
         else
         {
-            Label(530, "Stream width");
-            if (v.Width > 0 && v.Selected == v.Active) Label(530, $"{v.Width} px", 351);
-            else Label(530, "Use Steam Link or switch codec first", Left);
+            Label(94, "Video codec"); Label(154, "Bitrate");
+            Label(214, p.Automatic ? "Automatic" : $"{p.ManualMbps} Mbps");
+            Label(274, v.LinksAllowed is bool links ? (links ? "Multi-link · on" : "Multi-link · off") : "Multi-link"); Label(350, "Rate control"); Label(410, "NVENC preset");
+            Label(470, "VBV buffer"); Label(470, $"{p.VbvFrames} frames", 351); Label(470, "Multipass", 565);
+            if (av1) { Label(530, "AV1 output"); Label(530, "GOP", 565); }
+            else
+            {
+                Label(530, "Stream width");
+                if (v.Width > 0 && v.Selected == v.Active) Label(530, v.PendingWidth == 0 ? "Auto" : $"{v.PendingWidth ?? v.Width} px", 351);
+                else Label(530, "Use Steam Link or switch codec first", Left);
+            }
         }
         foreach (var c in Controls(v))
         {
@@ -166,10 +198,11 @@ public static class ProfilePanel
             : v.Selected == StreamCodec.H264 ? "H.264 · 500 Mbps encoder ceiling · up to 1024 px per region"
             : "HEVC · Steam Link manages the connection. Encoder options require the Codec Swapper driver.";
         if (av1 && !v.Av1Available) info = "AV1 requires the stock 7.2 package. HEVC and H.264 remain available.";
-        g.DrawString(info, small, muted, 36, 598);
+        g.DrawString(v.Display?.Output ?? info, small, muted, 36, 598);
         var explanation = v.FullRestart ? "Restarting SteamVR can close a game. AV1 needs dongle SSH and a password on the PC."
-            : v.Restart ? "Restarting the stream briefly disconnects the headset." : "Steam Link chooses the active links. Manual range is 25–500 Mbps.";
-        g.DrawString(explanation, small, v.Restart ? warning : muted, 36, 634);
+            : v.Restart ? "The headset may briefly disconnect while streaming restarts." : "Steam Link chooses the active links. Manual range is 25–500 Mbps.";
+        if (v.Display != null) explanation = "Changes here apply immediately. Start SteamVR to read the current Steam Link settings.";
+        g.DrawString(explanation, small, v.Display == null && v.Restart ? warning : muted, 36, 634);
         g.DrawString(v.Notice, small, warning, new RectangleF(36, 677, 984, 72), clipped);
         return bitmap;
     }

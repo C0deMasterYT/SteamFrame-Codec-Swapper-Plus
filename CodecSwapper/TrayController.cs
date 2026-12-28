@@ -405,7 +405,7 @@ public sealed class TrayController
     private async Task SyncKeptSessionAsync(CodecServiceStatus status, IProgress<CodecServiceStatus> progress, CancellationToken cancellationToken)
     {
         if (!status.RateLive) return;
-        try { if (status.TargetMbps != TargetMbps) await _codec.SetRateAsync(TargetMbps, progress, cancellationToken); }
+        try { if (!_preferences.AutomaticBandwidth && status.TargetMbps != TargetMbps) await _codec.SetRateAsync(TargetMbps, progress, cancellationToken); }
         catch (Exception error) when (error is not OperationCanceledException) { /* the flip goes ahead with the session's own value */ }
         var differs = status.RateControl != _preferences.HookRateControl || status.Preset != _preferences.HookPreset || status.VbvFrames != _preferences.HookVbvFrames;
         if (status.RateControl.Length == 0 || !differs) return;

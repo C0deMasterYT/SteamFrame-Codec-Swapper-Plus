@@ -107,6 +107,50 @@ internal sealed class Av1TrialController
         }
     }
 
+    private string _lastGeneration = "";
+    private ulong _lastLocks;
+    private double _lastAdvance;
+
+    public EncoderSnapshot ReadOutput(Av1TrialSnapshot status)
+    {
+        var gap = new EncoderSnapshot { PairedCodecTrialPresent = true, CodecReadFailed = true, Message = "Waiting for live AV1 output." };
+        if (!status.Live || status.Stale || status.State != "ready" || status.ActiveCodec != "AV1") return gap;
+        try
+        {
+            using var file = new FileStream(Path.Combine(_sessionDirectory, "status.json"), FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            if (file.Length > 65536) return gap;
+            using var document = JsonDocument.Parse(file);
+            var root = document.RootElement;
+            if (root.GetProperty("owner_pid").GetInt32() != status.OwnerPid ||
+                root.GetProperty("owner_created_epoch").GetDouble() != status.OwnerCreatedEpoch ||
+                root.GetProperty("state").GetString() != "ready" || !root.TryGetProperty("output_sample", out var output)) return gap;
+            var pid = output.GetProperty("pid").GetInt32();
+            var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - output.GetProperty("observed_epoch").GetDouble();
+            if (pid <= 0 || pid != root.GetProperty("stream_pid").GetInt32() || age is < -1 or > 3) return gap;
+            var generation = $"av1-{status.OwnerPid}-{status.OwnerCreatedEpoch:R}-{pid}";
+            var locks = output.GetProperty("locks").GetUInt64();
+            var timestamp = output.GetProperty("timestamp").GetDouble();
+            if (_lastGeneration != generation || locks < _lastLocks) _lastAdvance = 0;
+            else if (locks > _lastLocks) _lastAdvance = timestamp;
+            _lastLocks = locks;
+            _lastGeneration = generation;
+            var depth = output.GetProperty("bitstream_bit_depth").GetUInt32();
+            return new()
+            {
+                ProcessId = pid, Supported = true, Installed = true, PairedCodecTrialPresent = true,
+                Generation = generation, TimestampSeconds = timestamp, EncodedFrames = locks,
+                EncodedBytes = output.GetProperty("bytes").GetUInt64(), EncodeErrors = output.GetProperty("errors").GetUInt64(),
+                LastFrameBytes = output.GetProperty("last_frame_bytes").GetUInt32(), LastFrameQp = output.GetProperty("last_frame_avg_qp").GetUInt32(),
+                Active = _lastAdvance > 0 && timestamp - _lastAdvance < 3, Codec = "AV1", CodecObserved = locks > 0,
+                CodecSource = "AV1 encoder output", BitDepth = depth is 8 or 10 ? depth : null,
+                Message = "Waiting for advancing AV1 frames."
+            };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or KeyNotFoundException or FormatException) { return gap; }
+    }
+
     public async Task<Av1TrialSnapshot> StartAsync(FramePreferences preferences, SteamPaths steamPaths,
         string password, CancellationToken cancellationToken = default)
     {
@@ -262,7 +306,8 @@ internal sealed class Av1TrialController
             {
                 if (ready && status.State == "ready") return status;
                 if (ready && status.State == "closed") throw new InvalidOperationException(status.Message);
-                if (!ready && status.State == "closed") return status;
+                if (!ready && status.State == "closed" && !ProcessMatchesOwner(ownerPid, status.OwnerCreatedEpoch))
+                    return status;
                 if (status.State == "error")
                     throw new InvalidOperationException(status.Message);
             }

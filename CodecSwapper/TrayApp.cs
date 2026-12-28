@@ -51,7 +51,7 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _forgetPassword = new("Forget Frame password");
     private readonly ToolStripMenuItem _patchMenu = new("Steam Link driver limits");
     private readonly ToolStripMenuItem _patchState = new() { Enabled = false };
-    private readonly ToolStripMenuItem _installPatch = new("Install patch");
+    private readonly ToolStripMenuItem _installPatch = new("Install 500 Mbps driver ceiling");
     private readonly ToolStripMenuItem _removePatch = new("Remove patch");
     private readonly ToolStripMenuItem _admin = new("Restart as administrator");
     private readonly ToolStripMenuItem _driverMenu = new("SteamVR driver");
@@ -67,6 +67,7 @@ public sealed partial class TrayApp : ApplicationContext
         _preferences.HevcProfile ??= _preferences.Profile(StreamCodec.Hevc);
         _preferences.H264Profile ??= _preferences.Profile(StreamCodec.H264);
         _av1Trial.Profile = _preferences.Profile(StreamCodec.Av1);
+        _av1Status = _av1Trial.ReadStatus();
         _codec = new CodecController(sessionDirectory: AppData.SessionDirectory, steamPaths: _paths);
         _patch = new DriverPatch(new BitratePatcher(), _paths.Driver);
         _liveBitrate = new LiveBitrate(_paths);
@@ -85,7 +86,7 @@ public sealed partial class TrayApp : ApplicationContext
         _controller = new TrayController(new CodecServiceAdapter(_codec), new CredentialVault(new FrameCredentialStore()), _patch, _preferences, () => _preferences.SaveAsync(AppData.SettingsPath), _liveBitrate, () => _driver.Inspect() == SteamVrDriverState.Installed);
         _controller.Log = TrayLog;
         _setup = new SetupCheck(new ProcessRunner(), _preferences, () => _preferences.SaveAsync(AppData.SettingsPath), new CredentialVault(new FrameCredentialStore()), SetupEnvironment.ForThisPc(_paths, Path.Combine(AppContext.BaseDirectory, "CodecLab")), _patch);
-        _statsService = new StatsService(new StatsSampler(() => _probe.GetSnapshotAsync(), () => _probe.StartAsync(), health: (_healthReader = new HealthReader(_paths, AppData.DiagnosticsDirectory)).ReadAsync, monitorAllowed: () => !_busy && !_controller.Current.IsArmed && !_av1Trial.ReadStatus().Live && !_av1Trial.ReadStatus().Orphaned, timing: now => EncodeTiming.Read(AppData.EncodeTimingPath, now)), () => _controller.Current);
+        _statsService = new StatsService(new StatsSampler(ReadStreamOutputAsync, () => _probe.StartAsync(), health: (_healthReader = new HealthReader(_paths, AppData.DiagnosticsDirectory)).ReadAsync, monitorAllowed: () => !_busy && !_controller.Current.IsArmed && !_av1Trial.ReadStatus().Live && !_av1Trial.ReadStatus().Orphaned, timing: now => EncodeTiming.Read(AppData.EncodeTimingPath, now)), () => _controller.Current);
         _stats = new StatsForm(_statsService);
         _menuSlider = new MenuBitrateSlider(_bitrateLabel, mbps => RunLatestAsync(() => ChangeTargetAsync(mbps)));
         _widthSlider = new MenuWidthSlider(_widthLabel, width => RunLatestAsync(() => ChangeWidthAsync(width)));
@@ -129,8 +130,18 @@ public sealed partial class TrayApp : ApplicationContext
         _rateMenu.Click += (_, _) => ShowProfiles();
         _useH264.Click += (_, _) => ShowProfiles(StreamCodec.H264);
         _useDefault.Click += (_, _) => ShowProfiles(StreamCodec.Hevc);
-        _av1TrialMenu.Click += (_, _) => ShowProfiles(StreamCodec.Av1);
-        _stopAv1Trial.Click += (_, _) => ShowProfiles(StreamCodec.Hevc);
+        _av1TrialMenu.Click += async (_, _) =>
+        {
+            if (_av1Trial.UsesStock72) ShowProfiles(StreamCodec.Av1);
+            else await RunAsync(StartLegacyAv1Async);
+        };
+        _stopAv1Trial.Click += async (_, _) =>
+        {
+            if (!_av1Status.Stale) { ShowProfiles(StreamCodec.Hevc); return; }
+            if (MessageBox.Show("The AV1 heartbeat is stale. Request a supervised restore and restart SteamVR?",
+                "Restore HEVC", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                await RunAsync(EndAv1TrialAsync);
+        };
         _autoItem.Click += (_, _) => ShowProfiles(ActiveCodec, CurrentProfile with { Automatic = !CurrentProfile.Automatic });
         _highCap.Click += async (_, _) => await RunAsync(InstallAutoCeilingAsync);
         _statsItem.Click += (_, _) => ToggleStats();
@@ -222,7 +233,7 @@ public sealed partial class TrayApp : ApplicationContext
         await WarnAboveStockCeilingAsync(mbps);
     }
 
-    private async Task ChangeWidthAsync(int width)
+    private async Task ChangeWidthAsync(int width, bool confirmed = false)
     {
         EnsureNoAv1Trial();
         try
@@ -231,7 +242,16 @@ public sealed partial class TrayApp : ApplicationContext
             // glitch can fail and lose the stream. Then the stream restarts around the change, so the decoder starts fresh at the new size.
             IReadOnlyList<string>? encoding = null;
             if (OpenVrSettings.IsRunning && await StreamWidth.ChangesStreamAsync(_paths, width))
+            {
+                if (!confirmed)
+                {
+                    ShowProfiles(ActiveCodec);
+                    _pendingWidth = ActiveCodec == StreamCodec.H264 ? Math.Min(width, StreamWidth.H264Limit) : width;
+                    _profileNotice = "Width change pending. Steam Link may need to restart the stream.";
+                    return;
+                }
                 encoding = await new FrameStreamControl(_preferences).ChangeWithRestartAsync(() => StreamWidth.ApplyAsync(_paths, width));
+            }
             if (encoding is null) await StreamWidth.ApplyAsync(_paths, width);
             else
             {
@@ -240,13 +260,17 @@ public sealed partial class TrayApp : ApplicationContext
             }
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-        { Balloon("Stream width not changed", error.Message, ToolTipIcon.Warning); }
+        { if (confirmed) throw; Balloon("Stream width not changed", error.Message, ToolTipIcon.Warning); }
     }
 
     private async Task ShowCurrentWidthAsync()
     {
-        var width = await StreamWidth.ReadAsync(_paths);
-        if (width is int current) _widthSlider.SetValue(current);
+        try
+        {
+            var width = await StreamWidth.ReadAsync(_paths);
+            if (width is int current) { _hudWidth = current; _widthSlider.SetValue(current); }
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException) { TrayLog(error.Message); }
     }
 
     /// <summary>SteamVR accepts bitrates up to 350 Mbps, but its unpatched driver streams at most 232: the setting changes and the user is told it will not show yet.</summary>
@@ -286,15 +310,18 @@ public sealed partial class TrayApp : ApplicationContext
         _useDefault.Checked = !conflict && !_controller.Current.IsArmed;
         _av1TrialMenu.Checked = status.Live && status.State == "ready";
         _stopAv1Trial.Visible = status.Live;
-        _stopAv1Trial.Enabled = status.Live && !status.Busy && !_busy;
-        _useH264.Enabled = _useDefault.Enabled = _rateMenu.Enabled = _autoItem.Enabled = !blocked && !_busy;
-        _av1TrialMenu.Enabled = _av1Trial.IsPackaged(out var why) && !blocked && !_busy;
+        _stopAv1Trial.Enabled = status.Live && (!status.Busy || status.Stale) && !_busy;
+        _rateMenu.Enabled = !_busy;
+        _useH264.Enabled = _useDefault.Enabled = _autoItem.Enabled = !blocked && !_busy;
+        _av1TrialMenu.Enabled = _av1Trial.IsPackaged(out var why) && !blocked && !_busy &&
+            (_av1Trial.UsesStock72 || !status.Live);
+        if (!_av1Trial.UsesStock72 && _av1TrialMenu.Enabled) _av1TrialMenu.Text = "Legacy AV1 trial…";
         _av1TrialMenu.ToolTipText = why;
         _widthLabel.Enabled = _widthSlider.Enabled = !conflict;
         _patchMenu.Enabled = _driverMenu.Enabled = !conflict;
         _autoItem.Checked = CurrentProfile.Automatic;
         _menuSlider.SetValue(CurrentProfile.ManualMbps);
-        _menuSlider.Enabled = !blocked && !_autoItem.Checked;
+        _menuSlider.Enabled = !blocked && !_autoItem.Checked && !_busy;
         if (_autoItem.Checked) _bitrateLabel.Text = "Steam Link chooses the target";
         _benchmarkItem.Enabled = !conflict && !_autoItem.Checked;
         if (conflict)
@@ -303,6 +330,33 @@ public sealed partial class TrayApp : ApplicationContext
             _status.ToolTipText = status.Message;
             _icon.Text = Truncate(_status.Text, 127);
         }
+    }
+
+    // Explicit legacy packages keep their fixed, separately confirmed trial.
+    private async Task StartLegacyAv1Async()
+    {
+        EnsureNoAv1Trial();
+        if (_av1Trial.UsesStock72) throw new InvalidOperationException("Open Stream and encoder settings for stock 7.2.");
+        if (!_av1Trial.IsPackaged(out var reason)) throw new InvalidOperationException(reason);
+        if (!_setup.IsConfigured() || _preferences.SshHost != "10.35.78.1")
+            throw new InvalidOperationException("Complete trusted Frame setup over the dongle at 10.35.78.1 first.");
+        if (_controller.Current.IsArmed || _preferences.KeepH264 || (await _codec.ReadStatusAsync()).Live)
+            throw new InvalidOperationException("Close the previous codec session before starting a legacy trial.");
+        if (_driver.Inspect() == SteamVrDriverState.Outdated)
+            throw new InvalidOperationException("Close SteamVR and update the Codec Swapper driver first.");
+        if (MessageBox.Show("Restart SteamVR for the legacy 8-bit AV1 trial at 100 Mbps and 120 Hz? " +
+            "This can close your game. It temporarily loads the matching decoder module and Frame client over the dongle.",
+            "Legacy AV1 trial", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var password = PromptDialog.Ask("Frame administrator password", "The password is used once over trusted SSH.", true);
+        if (string.IsNullOrEmpty(password)) return;
+        try
+        {
+            var probe = await _probe.GetSnapshotAsync();
+            if (probe.Installed && !probe.PairedCodecTrialPresent) await _probe.StopAsync();
+            var result = await _av1Trial.StartAsync(_preferences, _paths, password);
+            Balloon("Legacy AV1", result.Message, ToolTipIcon.Info);
+        }
+        finally { password = ""; RefreshAv1Menu(); }
     }
 
     private async Task EndAv1TrialAsync()
@@ -314,7 +368,8 @@ public sealed partial class TrayApp : ApplicationContext
             return;
         }
         var closed = await _av1Trial.CloseAsync();
-        Balloon("AV1 trial ended", "Stock HEVC decoder, Frame client and the saved stream settings have been restored.", ToolTipIcon.Info);
+        if (closed.State != "closed") throw new InvalidOperationException(closed.Message);
+        Balloon("AV1 session ended", "Stock HEVC decoder, Frame client and the saved stream settings have been restored.", ToolTipIcon.Info);
         TrayLog("AV1 trial closed: " + closed.Message);
         RefreshAv1Menu();
     }
@@ -447,6 +502,7 @@ public sealed partial class TrayApp : ApplicationContext
         try
         {
             var state = await _patch.InspectAsync();
+            _driverLimit = state.InstalledCapMbps;
             _highCap.Enabled = state.CanApply || (state.CanRestore && state.InstalledCapMbps == 500);
             _patchState.Text = (state.IsPatched ? $"Installed: up to {state.InstalledCapMbps} Mbps" : state.IsSupported ? "Not installed (232 Mbps maximum)" : "Driver not recognised") + (state.IsSupported && state.CapsOnly ? " (limits only)" : "");
             _installPatch.Enabled = state.CanApply;
@@ -463,6 +519,7 @@ public sealed partial class TrayApp : ApplicationContext
             var state = await _patch.InspectAsync();
             if (state.VrServerRunning) throw new InvalidOperationException("Close SteamVR first.");
             var done = install ? await _patch.ApplyAsync() : await _patch.RestoreAsync();
+            _driverLimit = done.InstalledCapMbps;
             if (done.IsPatched != install || (install && done.CapsOnly)) Balloon("Bitrate limit patch", done.Message, ToolTipIcon.Warning);
         }
         catch (UnauthorizedAccessException)
@@ -603,6 +660,7 @@ public sealed partial class TrayApp : ApplicationContext
     private void ExitApp()
     {
         _poll.Stop();
+        _profileWindow?.Dispose();
         StopHud();
         _icon.Visible = false;
         _icon.Dispose();

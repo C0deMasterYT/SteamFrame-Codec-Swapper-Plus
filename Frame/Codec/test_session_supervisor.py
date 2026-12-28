@@ -70,10 +70,10 @@ class RefreshRateTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    root=pathlib.Path(directory);(root/'config').mkdir()
    instance=object.__new__(service.Supervisor);instance.steam=root
-   for stored,expected in ((72,72),(72.0,72),(120,120)):
+   for stored,expected in ((72,72),(72.0,72),(90.00000762939453,90),(119.99999,120),(120,120)):
     (root/'config/steamvr.vrsettings').write_text(json.dumps({'steamvr':{'preferredRefreshRate':stored}}))
     self.assertEqual(instance.current_refresh(),expected)
-   for stored in (None,60,'72'):
+   for stored in (None,60,'72',89.5,90.2,True):
     (root/'config/steamvr.vrsettings').write_text(json.dumps({'steamvr':{'preferredRefreshRate':stored} if stored is not None else {}}))
     with self.assertRaisesRegex(RuntimeError,'refresh rate'):instance.current_refresh()
  def test_the_session_never_writes_the_refresh_rate(self):

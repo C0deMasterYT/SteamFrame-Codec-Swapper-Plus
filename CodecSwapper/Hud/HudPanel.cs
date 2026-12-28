@@ -30,7 +30,7 @@ public sealed record HudButton(string Id, Rectangle Bounds, string Text, bool Ac
 public static class HudPanel
 {
     public const int GuideSteps = 5;
-    public const int Width = 640, Height = 680, BitrateStep = 1, SnapMbps = 50, SnapReachMbps = 8;
+    public const int Width = 640, Height = 680, BitrateStep = 1;
     /// <summary>The top of SteamVR's own bitrate slider, marked on the HUD's slider; a click close to it lands exactly on it.</summary>
     public const int MarkerMbps = 350, MarkerReachMbps = 15;
     /// <summary>With the dashboard closed there is no input, so only the readouts are drawn, at the top of the picture: opening the dashboard grows the panel downward and its top edge stays where it was.</summary>
@@ -154,7 +154,7 @@ public static class HudPanel
             return buttons;
         }
         buttons.Add(new("slider", SliderArea, "", false, control && !view.Automatic && view.TargetMbps > 0));
-        buttons.Add(new("wslider", WidthArea, "", false, control && view.WidthPx > 0));
+        buttons.Add(new("wslider", WidthArea, "", false, control && !view.Av1 && view.WidthPx > 0));
         Row(546, 52, [("menu:rc", $"Rate control: {view.RateControl.ToUpperInvariant()} ▾", false, true), ("menu:preset", $"Preset: P{view.Preset} ▾", false, true),
                       ("menu:vbv", $"VBV: {view.VbvFrames} frame{(view.VbvFrames == 1 ? "" : "s")} ▾", false, true)]);
         Row(610, 52, [("menu:mp", $"Multipass: {MultiPasses.FirstOrDefault(o => o.Value == view.MultiPass, MultiPasses[0]).Short} ▾", false, true), ("counters", "Reset frame counters", false, true)]);
