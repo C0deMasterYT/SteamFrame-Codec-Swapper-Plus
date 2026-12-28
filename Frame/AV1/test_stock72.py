@@ -99,6 +99,29 @@ class Stock72Tests(unittest.TestCase):
                 stock.stock_guard()
             read.assert_not_called()
 
+    def test_pinned_stock_module_and_firmware_match(self):
+        self.assertEqual(stock.MODULE_SHA, 'cfebf91d498c1732353492cf0188e1ff4841cc702b954a8ec846604aa25fa0f8')
+        with patch.object(stock.os, 'uname', return_value=Mock(release=stock.RELEASE), create=True), \
+             patch.object(pathlib.Path, 'is_dir', return_value=True), \
+             patch.object(pathlib.Path, 'exists', return_value=False), \
+             patch.object(stock, 'read_digest', side_effect=[stock.MODULE_SHA, stock.FIRMWARE_SHA]) as read, \
+             patch.object(stock, 'decoder_info', return_value=(7, 'decoder')) as decoder:
+            self.assertEqual(stock.stock_guard(), (7, 'decoder'))
+            self.assertEqual([call.args[0] for call in read.call_args_list], [stock.MODULE, stock.FIRMWARE])
+            decoder.assert_called_once()
+
+    def test_changed_stock_module_or_firmware_refuses_before_decoder(self):
+        for hashes in (['0' * 64], [stock.MODULE_SHA, '0' * 64]):
+            with self.subTest(hashes=hashes), \
+                 patch.object(stock.os, 'uname', return_value=Mock(release=stock.RELEASE), create=True), \
+                 patch.object(pathlib.Path, 'is_dir', return_value=True), \
+                 patch.object(pathlib.Path, 'exists', return_value=False), \
+                 patch.object(stock, 'read_digest', side_effect=hashes), \
+                 patch.object(stock, 'decoder_info') as decoder:
+                with self.assertRaisesRegex(RuntimeError, 'Stock module or firmware fingerprint changed'):
+                    stock.stock_guard()
+                decoder.assert_not_called()
+
     def test_mount_failure_rolls_back_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             session = stock.Session()
@@ -115,3 +138,4 @@ class Stock72Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

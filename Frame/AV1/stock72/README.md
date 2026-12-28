@@ -5,7 +5,7 @@ The old paired trial remains pinned to its original 6.18 build. The stock 7.2 ro
 ## Observed device and client
 
 - Kernel: `7.2.0-g72c2485b7cd2`.
-- Stock module: `qcom_iris`, installed as `kernel/drivers/media/platform/qcom/iris/qcom-iris.ko`. Exact module SHA256 pending; the paired package intentionally refuses to build until it is recorded.
+- Stock module: `qcom_iris`, installed as `kernel/drivers/media/platform/qcom/iris/qcom-iris.ko`. Tester-reported stock module SHA256: `cfebf91d498c1732353492cf0188e1ff4841cc702b954a8ec846604aa25fa0f8`.
 - Existing firmware SHA256: `7b829fc1c8ce7cca836d10e898b99c5bcbd86e22073b690147168c9d0a5de378`.
 - Stock VRLink SHA256: `8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f`.
 - User's decoder `/dev/video-dec0` enumerates AV01 and NV12/Q08C/P010/Q10C, AV1 Main profile, level up to 6.1. Enumeration alone does not demonstrate successful decoding or guarantee every coded-input/capture-format combination.
@@ -70,7 +70,7 @@ All runs drained cleanly. Q10C capture reported padded width 576 and stride 768 
 
 ## 4. Guarded paired trial (first live test, 8-bit only)
 
-Once the exact module SHA is pinned in root_stock72.py, use this distinct package switch on Windows:
+The tester's exact stock module SHA is now pinned in `root_stock72.py`. On the Windows PC, use this distinct package switch:
 
 ```powershell
 .\Tools\Prepare-CodecLab.ps1
@@ -85,5 +85,6 @@ If a trial is interrupted, choose Restore HEVC now when the UI is still live. If
 
 Locally verified the candidate against the user's uploaded executable, including refusal of mismatched input and existing output. Only six bytes across the two instructions change. Compiled the helper on a Linux x86-64 host, encoded 90-frame 512x512 AV1 Main 8-bit and Main 10-bit IVF clips using libaom, and verified the helper's input inspection; no Frame hardware device was opened there.
 
-The tester demonstrated all three stock hardware decoding paths. The exact stock module SHA is still required to unlock packaging. The paired root and Windows supervisor lifecycle were covered by local mock tests; Windows build and live client mount, rollback, host encoder handshake, and presentation remain untested. No live 10-bit or 1 Gbps support is enabled.
+The tester demonstrated all three stock hardware decoding paths. The tester has supplied the exact stock module SHA and the helper now enforces it; packaging is unlocked for this build. The paired root and Windows supervisor lifecycle were covered by local mock tests; Windows build and live client mount, rollback, host encoder handshake, and presentation remain untested. No live 10-bit or 1 Gbps support is enabled.
+
 

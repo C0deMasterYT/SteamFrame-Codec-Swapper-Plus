@@ -19,7 +19,7 @@ import time
 
 RELEASE = '7.2.0-g72c2485b7cd2'
 MODULE = pathlib.Path('/lib/modules') / RELEASE / 'kernel/drivers/media/platform/qcom/iris/qcom-iris.ko'
-MODULE_SHA = 'PENDING_DEVICE_FINGERPRINT'
+MODULE_SHA = 'cfebf91d498c1732353492cf0188e1ff4841cc702b954a8ec846604aa25fa0f8'
 FIRMWARE = pathlib.Path('/lib/firmware/qcom/vpu/vpu33_4v.mbn')
 FIRMWARE_SHA = '7b829fc1c8ce7cca836d10e898b99c5bcbd86e22073b690147168c9d0a5de378'
 CLIENT = pathlib.Path('/opt/steamvr/tools/vrlink/bin/linuxarm64/vrlink')
@@ -315,3 +315,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
