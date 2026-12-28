@@ -271,7 +271,7 @@ class SessionLifecycleTests(unittest.TestCase):
     trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
     encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
     probe=Mock(side_effect=observation) if isinstance(observation,Exception) else Mock(return_value=observation)
-    with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),         patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),         patch.object(instance,'frame_rate') as write_rate,patch.object(instance,'observe_frame_rate',probe),         patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server'),         patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1'},{'locks':2}]),patch.object(service.time,'sleep'):
+    with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),         patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),         patch.object(instance,'frame_rate') as write_rate,patch.object(instance,'observe_frame_rate',probe),         patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server'),         patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90},{'locks':2}]),patch.object(service.time,'sleep'):
      instance.switch('AV1',100,90)
     write_rate.assert_not_called();save.assert_called_once_with('AV1',100,90);probe.assert_called_once()
     ready=update.call_args.kwargs
@@ -302,6 +302,25 @@ class SessionLifecycleTests(unittest.TestCase):
     exec(compile(template.replace('__FPS__',str(requested)),'frame_rate_remote.py','exec'),{})
    self.assertEqual(json.loads(output.getvalue())['display_hz'],120.0)
    lib.VR_GetGenericInterface.assert_called_once();lib.VR_ShutdownInternal.assert_called_once()
+ def test_gop_test_value_is_bounded_and_legacy_unchanged(self):
+  for val in ('1','2','3'):self.assertEqual(service.av1_gop_seconds(val,True),int(val))
+  for val in ('0','4','3.0','invalid',''):
+   with self.assertRaises(ValueError):service.av1_gop_seconds(val,True)
+  self.assertEqual(service.av1_gop_seconds('3',False),1)
+ def test_stock72_server_forwards_gop_without_increasing_budget(self):
+  instance=self.make();instance.stock72=True;instance.gop_seconds=3
+  instance.steam=pathlib.Path(r'C:\Steam');instance.backend=pathlib.Path(r'C:\CodecLab\Backend')
+  with patch.object(service.subprocess,'Popen'),patch.object(service.subprocess,'run',return_value=MagicMock(returncode=0)) as run,       patch.object(instance,'server_pid',return_value=42),patch.object(service,'ProcessWatch'):
+   instance.start_server('AV1',100,90)
+  self.assertEqual(run.call_args.args[0][3:10],['install','100000000','100000000','0','90','1','3'])
+ def test_wrong_live_gop_identity_refuses_ready(self):
+  instance=self.make();instance.stock72=True;instance.gop_seconds=3;instance.pid=73
+  stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
+  trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
+  encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
+  with patch.object(instance,'update'),patch.object(instance,'cef'),patch.object(instance,'stop_server'),       patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),       patch.object(instance,'save_host_settings'),patch.object(instance,'start_server'),       patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1','gop_seconds':1,'gop_frames':90}]):
+   with self.assertRaisesRegex(RuntimeError,'GOP does not match'):
+    instance.switch('AV1',100,90)
  def test_stock72_refuses_h264_before_stopping_stream(self):
   instance=self.make();instance.stock72=True
   with patch.object(instance,'stop_server') as stop:
@@ -338,6 +357,7 @@ class SessionLifecycleTests(unittest.TestCase):
    instance.recover()
   stop.assert_not_called();save.assert_not_called();start.assert_not_called()
 if __name__=='__main__':unittest.main()
+
 
 
 

@@ -22,6 +22,12 @@ int main(int argc,char** argv){
  const uint32_t target=(stock72||budget=="fixed100")?100000000:budget=="fixed400"?400000000:budget=="fixed500"?500000000:200000000;
  const uint32_t fps=argc>3&&std::string(argv[3])=="90"?90:120;
  const bool h264=argc>4&&std::string(argv[4])=="h264";
+ const std::string gop_arg=argc>5?argv[5]:"1";
+ if(argc>6||(gop_arg!="1"&&gop_arg!="2"&&gop_arg!="3")||(gop_arg!="1"&&(!stock72||h264))){
+  std::cerr<<"GOP test accepts 1, 2 or 3 seconds for stock72 AV1 only\n";return 1;}
+ const uint32_t gop_seconds=uint32_t(gop_arg[0]-'0');
+ const uint32_t frame_count=stock72?gop_seconds*fps+30:120;
+
  const uint32_t width=stock72?1024:fixed?(h264?1024:1536):512,height=stock72?4096:fixed?(h264?4096:6144):512;
  if(stock72&&(!async||fps!=90||h264)){std::cerr<<"stock72 profile requires async stock72 90 (AV1)\n";return 1;}
  NV_ENCODE_API_FUNCTION_LIST api{};api.version=NV_ENCODE_API_FUNCTION_LIST_VER;void* encoder=nullptr;
@@ -32,6 +38,12 @@ int main(int argc,char** argv){
   if(Av1ConfigureLegacyCodec(3)==0||Av1ConfigureLegacyCodec(h264?2:1))throw std::runtime_error("Codec guard failed");
   if(h264&&(Av1ConfigureLegacyBudget(500000000,500000000,1)||Av1ConfigureLegacyBudget(500000001,500000001,1)==0))throw std::runtime_error("H.264 budget guard failed");
   if(Av1ConfigureLegacyRate(91)==0||Av1ConfigureLegacyRate(fps))throw std::runtime_error("Rate guard failed");
+  if(Av1ConfigureLegacyGopSeconds(0)==0||Av1ConfigureLegacyGopSeconds(4)==0||Av1ConfigureLegacyGopSeconds(gop_seconds))
+   throw std::runtime_error("GOP guard failed");
+  Av1TrialIdentity requested{sizeof(requested),AV1_TRIAL_IDENTITY_VERSION};
+  if(Av1GetLegacyIdentity(&requested)||requested.gop_seconds!=gop_seconds||requested.gop_frames!=fps*gop_seconds)
+   throw std::runtime_error("GOP identity mismatch");
+
   if(Av1ConfigureLegacyBudget(average,peak,fixed?1:0))throw std::runtime_error("Budget configuration failed");
   if(Av1CreateLegacyFunctionTable(&api,sizeof(api)-1,100000000,115000000)==0)throw std::runtime_error("Table size guard failed");
   if(Av1CreateLegacyFunctionTable(&api,sizeof(api),average,peak))throw std::runtime_error("Legacy table creation failed");
@@ -42,6 +54,7 @@ int main(int argc,char** argv){
   const auto original_open=open;check(api.nvEncOpenEncodeSessionEx(&open,&encoder),"open");
   if(Av1ConfigureLegacyBudget(average,peak,fixed?1:0)==0)throw std::runtime_error("Active budget mutation accepted");
   if(Av1ConfigureLegacyRate(fps)==0)throw std::runtime_error("Active rate mutation accepted");
+  if(Av1ConfigureLegacyGopSeconds(gop_seconds)==0)throw std::runtime_error("Active GOP mutation accepted");
   if(Av1ConfigureLegacyCodec(h264?2:1)==0)throw std::runtime_error("Active codec mutation accepted");
   NV_ENC_CAPS_PARAM required{};required.version=NV_ENC_CAPS_PARAM_VER;required.capsToQuery=NV_ENC_CAPS_SUPPORT_CONSTRAINED_ENCODING;
   int constrained=0;check(api.nvEncGetEncodeCaps(encoder,NV_ENC_CODEC_HEVC_GUID,&required,&constrained),"legacy constrained capability");
@@ -90,14 +103,14 @@ int main(int argc,char** argv){
   check(api.nvEncCreateBitstreamBuffer(encoder,&create),"legacy output");output=create.bitstreamBuffer;
   std::ofstream file(h264?"legacy-bridge.h264":"legacy-bridge.ivf",std::ios::binary);std::array<uint8_t,32> header{};
   memcpy(header.data(),"DKIF",4);header[6]=32;memcpy(header.data()+8,"AV01",4);
-  uint16_t ivfWidth=static_cast<uint16_t>(width),ivfHeight=static_cast<uint16_t>(height);uint32_t rate=fps,scale=1,count=120;
+  uint16_t ivfWidth=static_cast<uint16_t>(width),ivfHeight=static_cast<uint16_t>(height);uint32_t rate=fps,scale=1,count=frame_count;
   memcpy(header.data()+12,&ivfWidth,2);memcpy(header.data()+14,&ivfHeight,2);memcpy(header.data()+16,&rate,4);memcpy(header.data()+20,&scale,4);memcpy(header.data()+24,&count,4);if(!h264)file.write(reinterpret_cast<char*>(header.data()),32);
   std::vector<int8_t> map(((width+31)/32)*((height+31)/32),8);map[map.size()-(width+31)/32]=0;
   // Buffers of the legacy HEVC layout are intentionally not interpreted
   // as AV1 superblock motion hints by the translator.
   std::vector<NVENC_EXTERNAL_ME_HINT> hevc_hints(stock72?((width+15)/16)*((height+15)/16)*5:0);
 
-  for(uint64_t i=0;i<120;++i){
+  for(uint64_t i=0;i<frame_count;++i){
    if(stock72){
     // Mirror measured-rate reconfigure requests before each live frame,
     // including actual bitrate changes and repeated equivalent requests.
@@ -147,14 +160,14 @@ int main(int argc,char** argv){
   if(event){CloseHandle(event);event=nullptr;}
   check(api.nvEncDestroyEncoder(encoder),"destroy");encoder=nullptr;
   Av1BridgeStats completed{sizeof(completed),AV1_BRIDGE_STATS_VERSION};
-  if(Av1GetLegacyBridgeStats(&completed)||completed.errors||completed.reconfigures!=(stock72?120u:3u)||completed.source_fps_num!=fps||completed.source_fps_den!=1)
+  if(Av1GetLegacyBridgeStats(&completed)||completed.errors||completed.reconfigures!=(stock72?frame_count:3u)||completed.source_fps_num!=fps||completed.source_fps_den!=1)
    throw std::runtime_error("Measured-throughput reconfigure did not preserve nominal cadence");
-  if(stock72&&(!completed.reconfigure_skips||!completed.reconfigure_driver_calls||completed.reconfigure_skips+completed.reconfigure_driver_calls!=120))
+  if(stock72&&(!completed.reconfigure_skips||!completed.reconfigure_driver_calls||completed.reconfigure_skips+completed.reconfigure_driver_calls!=frame_count))
    throw std::runtime_error("Stock72 repeated and changed reconfigure paths were not both exercised");
   if(stock72&&(!completed.reconfigure_source_external_me_hints||completed.reconfigure_effective_external_me_hints))
    throw std::runtime_error("Legacy ME hints leaked through reconfiguration");
 
-  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":120,\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"source_external_me_hints\":"<<completed.source_external_me_hints<<",\"effective_external_me_hints\":"<<completed.effective_external_me_hints<<",\"reconfigure_source_external_me_hints\":"<<completed.reconfigure_source_external_me_hints<<",\"reconfigure_effective_external_me_hints\":"<<completed.reconfigure_effective_external_me_hints<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
+  std::cout<<"{\"caller_sdk\":\"11.1\",\"codec\":\""<<(h264?"H.264":"AV1")<<"\",\"frames\":"<<frame_count<<",\"fps\":"<<fps<<",\"width\":"<<width<<",\"height\":"<<height<<",\"stock72_profile\":"<<(stock72?"true":"false")<<",\"input_format\":\""<<(bgra?"BGRA":"NV12")<<"\",\"reconfigure_driver_calls\":"<<completed.reconfigure_driver_calls<<",\"reconfigure_skips\":"<<completed.reconfigure_skips<<",\"source_external_me_hints\":"<<completed.source_external_me_hints<<",\"effective_external_me_hints\":"<<completed.effective_external_me_hints<<",\"reconfigure_source_external_me_hints\":"<<completed.reconfigure_source_external_me_hints<<",\"reconfigure_effective_external_me_hints\":"<<completed.reconfigure_effective_external_me_hints<<",\"gop_seconds\":"<<gop_seconds<<",\"gop_frames\":"<<gop_seconds*fps<<",\"keyframe_locks\":"<<completed.keyframe_locks<<",\"last_keyframe_interval_locks\":"<<completed.last_keyframe_interval_locks<<",\"caller_preserved\":true,\"pic_lock_canaries_preserved\":true,\"reconfigure\":true,\"measured_rate_updates\":[65,300],\"async\":"<<(async?"true":"false")<<",\"injected\":false}\n";
   return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<"\n";
   Av1BridgeStats failed{sizeof(failed),AV1_BRIDGE_STATS_VERSION};
@@ -166,3 +179,4 @@ int main(int argc,char** argv){
    if(event_registered){NV_ENC_EVENT_PARAMS p{};p.version=NV_ENC_EVENT_PARAMS_VER;p.completionEvent=event;api.nvEncUnregisterAsyncEvent(encoder,&p);}api.nvEncDestroyEncoder(encoder);}
   if(event)CloseHandle(event);return 1;}
 }
+

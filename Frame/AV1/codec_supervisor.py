@@ -58,6 +58,10 @@ def validate_request(value):
  if action not in ('switch','close'):raise ValueError('Unknown codec action')
  if action=='switch':validate_mode(value.get('codec'),value.get('target_mbps'),value.get('fps'))
  return identifier,action
+def av1_gop_seconds(raw,stock72):
+ if not stock72:return 1
+ if raw not in ('1','2','3'):raise ValueError('CODECSWAPPER_AV1_GOP_SECONDS must be 1, 2 or 3.')
+ return int(raw)
 def validate_mode(codec,target,fps):
  maximum=200 if codec=='AV1' else 500
  if codec not in MODES or type(target) is not int or not 25<=target<=maximum or type(fps) is not int or fps not in (90,120):
@@ -136,6 +140,7 @@ class Supervisor:
   self.package=pathlib.Path(__file__).resolve().parent
   self.backend=self.package/'Backend';self.config=config
   self.stock72=(self.package/'root_stock72.py').is_file()
+  self.gop_seconds=av1_gop_seconds(os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'),self.stock72)
   if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>100):raise ValueError('Stock 7.2 first trial requires AV1 at 90 Hz and at most 100 Mbps')
   for name in ('ssh_key','ssh_known_hosts'):
    path=pathlib.Path(config[name]);
@@ -154,8 +159,8 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-hint-isolation-v1','message':'Starting the paired codec session.','operation_id':'',
-   'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-gop-test-v1','message':'Starting the paired codec session.','operation_id':'',
+   'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
   self.original_frame_rate=None
@@ -348,7 +353,8 @@ class Supervisor:
     # A non-fixed budget lets SteamVR's own rate updates lower the encoder below the
     # requested ceiling after bad-link events, instead of pinning a rate the link cannot carry.
     p=subprocess.run([str(self.backend/'trial_control.exe'),str(pid),str(self.backend/'SteamFrameAV1Backend.dll'),
-     'install',str(target*1000000),str(target*1000000),'0',str(fps),'1' if codec=='AV1' else '2'],
+     'install',str(target*1000000),str(target*1000000),'0',str(fps),'1' if codec=='AV1' else '2',
+     str(getattr(self,'gop_seconds',1) if codec=='AV1' else 1)],
      capture_output=True,text=True,timeout=12,creationflags=subprocess.CREATE_NO_WINDOW)
     if not p.returncode:self.pid=pid;self.watch=ProcessWatch(pid);return
     try:
@@ -441,6 +447,8 @@ class Supervisor:
      self.phase='verifying PC encoder identity';observation['step']='encoder identity'
      identity=self.stats('identity');observation['identity']=identity
      self.check_encoder_errors(state,codec,target,fps)
+     if stock72 and (identity.get('gop_seconds')!=getattr(self,'gop_seconds',1) or identity.get('gop_frames')!=fps*getattr(self,'gop_seconds',1)):
+      raise RuntimeError('Installed encoder GOP does not match requested trial profile.')
      if state['initializes'] and state['locks'] and identity['codec']==codec and state['source_fps_num']==fps*state['source_fps_den']:
       self.phase='verifying continuing AV1 encoder output';observation['step']='continuing encoder output'
       before=state['locks'];time.sleep(.5)
@@ -633,6 +641,7 @@ def main():
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+
 
 
 

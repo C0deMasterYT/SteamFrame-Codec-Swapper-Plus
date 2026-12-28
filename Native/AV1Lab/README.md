@@ -72,6 +72,17 @@ After running `Native/AV1Lab/build.ps1`, run these from the repository root with
 ```
 
 Each submits 120 asynchronous AV1 frames at 1024x4096, nominal 90 FPS, using a 100 Mbps ceiling, NV12 or BGRA input, the translated HEVC QP map, and per-frame measured-throughput reconfiguration requests with real bitrate changes. They also deliberately request legacy HEVC external motion hints and sequence-header output on subsequent pictures. The AV1 translator must disable the hint flag and candidate counts at initialization and reconfiguration, since it does not forward the HEVC-specific hint buffers. They run without injection or any Frame changes. The test is not a paced throughput or VR presentation guarantee. The first failing NVENC API, immediate driver diagnostic, and relevant frame/map fields are reported; identical effective reconfigure requests are skipped without suppressing real changes or forced IDRs.
+### Optional keyframe-interval A/B test
+
+The successful 100 Mbps/90 FPS stock72 profile retains its one-second GOP by default. Launch the Windows tray application from a PowerShell session with `$env:CODECSWAPPER_AV1_GOP_SECONDS = '3'` to request a three-second (270-frame at 90 FPS) GOP for the stock AV1 session only. Remove that environment variable and relaunch for the baseline. No VBV, bitrate, QP-map, or network policy change accompanies this experiment. The identity response verifies the requested GOP, and live stats count intra/IDR output and explicit forced-keyframe requests. Longer GOPs can increase loss-recovery time if no explicit recovery request arrives.
+
+Test the alternative independently before trying the Frame:
+
+```powershell
+.\artifacts\AV1Lab\backend\legacy_gpu_test.exe async stock72 90 av1 3
+```
+
+This sends 300 unpaced frames, with the same HEVC hint isolation and actual bitrate reconfiguration checks. The keyframe counters are observations, not a guarantee that the host will not request earlier IDRs.
 ## Known constraints
 
 - The backend's average/peak budget and AV1 level are validated independently; the configured target is not a guaranteed delivered bitrate.
@@ -81,3 +92,4 @@ Each submits 120 asynchronous AV1 frames at 1024x4096, nominal 90 FPS, using a 1
 - The direct P010/10-bit encoder path is not the same as end-to-end 10-bit Frame capture, decode, display or transport.
 
 See [the AV1 lab guide](../../docs/av1-lab.md) for the exact scope and test commands.
+

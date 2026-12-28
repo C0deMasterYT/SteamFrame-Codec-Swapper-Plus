@@ -11,7 +11,7 @@ static void* target=nullptr;
 using Create=NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*);
 static Create original=nullptr;
 static bool installed=false;
-static Av1TrialConfig budget{sizeof(Av1TrialConfig),3,100000000,115000000,0,120,1};
+static Av1TrialConfig budget{sizeof(Av1TrialConfig),AV1_TRIAL_CONFIG_VERSION,100000000,115000000,0,120,1,1};
 
 static NVENCSTATUS NVENCAPI intercept(NV_ENCODE_API_FUNCTION_LIST* table){
  HMODULE caller=nullptr;
@@ -25,8 +25,8 @@ static NVENCSTATUS NVENCAPI intercept(NV_ENCODE_API_FUNCTION_LIST* table){
 }
 
 extern "C" __declspec(dllexport) DWORD WINAPI Av1InstallTrial(void* argument){
- const auto requested=argument?*static_cast<Av1TrialConfig*>(argument):Av1TrialConfig{sizeof(Av1TrialConfig),3,100000000,115000000,0,120,1};
- if(requested.size!=sizeof(Av1TrialConfig)||requested.version!=3)return 19;
+ const auto requested=argument?*static_cast<Av1TrialConfig*>(argument):Av1TrialConfig{sizeof(Av1TrialConfig),AV1_TRIAL_CONFIG_VERSION,100000000,115000000,0,120,1,1};
+ if(requested.size!=sizeof(Av1TrialConfig)||requested.version!=AV1_TRIAL_CONFIG_VERSION)return 19;
  if(installed)return memcmp(&requested,&budget,sizeof(budget))?19:0;
  wchar_t name[MAX_PATH]{};GetModuleFileNameW(nullptr,name,MAX_PATH);
  const auto* base=wcsrchr(name,L'\\');base=base?base+1:name;
@@ -37,6 +37,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI Av1InstallTrial(void* argument){
  if(Av1ConfigureLegacyCodec(requested.codec))return 19;
  if(Av1ConfigureLegacyBudget(requested.average_bps,requested.peak_bps,requested.fixed_target))return 19;
  if(Av1ConfigureLegacyRate(requested.fps))return 19;
+ if(Av1ConfigureLegacyGopSeconds(requested.gop_seconds))return 19;
  budget=requested;
  // Populate the real modern API before detouring its factory (no recursion).
  NV_ENCODE_API_FUNCTION_LIST prepare{};prepare.version=NV_ENCODE_API_FUNCTION_LIST_VER;
@@ -61,3 +62,4 @@ extern "C" __declspec(dllexport) DWORD WINAPI Av1ReadTrialStats(void* output){
 extern "C" __declspec(dllexport) DWORD WINAPI Av1ReadTrialIdentity(void* output){
  return Av1GetLegacyIdentity(static_cast<Av1TrialIdentity*>(output))?1:0;
 }
+
