@@ -304,11 +304,12 @@ public sealed partial class TrayApp : ApplicationContext
     {
         var status = _av1Trial.ReadStatus();
         var packaged = _av1Trial.IsPackaged(out var reason);
+        _startAv1Trial.Text = $"Start AV1 at 100 Mbps / {_av1Trial.TrialFps} Hz";
         _av1Status.Text = packaged
             ? status.Live ? status.State + ": " + status.Message
                 : status.Orphaned || status.Stale ? "Needs inspection: " + status.Message
                 : status.State == "closed" ? "Closed: stock HEVC restored."
-                : "Ready: exact-build 8-bit AV1 trial is packaged."
+                : _av1Trial.UsesStock72 ? "Ready: stock 7.2 8-bit AV1 trial is packaged." : "Ready: exact-build 8-bit AV1 trial is packaged."
             : "Unavailable: " + reason;
         var av1Conflict = status.Live || status.Orphaned || status.Stale;
         var conflict = _controller.Current.IsArmed || _preferences.KeepH264;
@@ -337,8 +338,11 @@ public sealed partial class TrayApp : ApplicationContext
         var legacy = await _codec.ReadStatusAsync();
         if (legacy.Live) throw new InvalidOperationException("The existing H.264/HEVC service is still running. Restore Default (HEVC) and try again.");
 
+        var decoderNotice = _av1Trial.UsesStock72
+            ? "It uses the stock qcom_iris decoder; no module or firmware changes. It temporarily bind-mounts a verified copy of the Frame VRLink client."
+            : "It temporarily loads an exact-build AV1 decoder module in Frame RAM and bind-mounts a verified copy of the Frame VRLink client.";
         var answer = MessageBox.Show(
-            "This is a temporary 8-bit AV1 research trial at 100 Mbps / 120 Hz. It will stop and restart SteamVR, temporarily load an exact-build AV1 decoder module in Frame RAM, and temporarily bind-mount a verified copy of the Frame VRLink client. It uses the dedicated dongle, not the 6 GHz router path. The helper restores the stock decoder, client and stream settings on exit; it does not install the module or change boot files.\n\nMain10 and 1 Gbps are NOT enabled. Continue?",
+            $"This is a temporary 8-bit AV1 research trial at 100 Mbps / {_av1Trial.TrialFps} Hz. It will stop and restart SteamVR. {decoderNotice} It uses the dedicated dongle, not the 6 GHz router path. The helper restores the stock decoder, client and stream settings on exit; it does not install the module or change boot files.\n\nMain10 and 1 Gbps are NOT enabled. Continue?",
             "Experimental AV1 trial", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2, 0);
         if (answer != DialogResult.Yes) return;
 
@@ -350,7 +354,7 @@ public sealed partial class TrayApp : ApplicationContext
             var probe = await _probe.GetSnapshotAsync();
             if (probe.Installed && !probe.PairedCodecTrialPresent) await _probe.StopAsync();
             var result = await _av1Trial.StartAsync(_preferences, _paths, password);
-            Balloon("AV1 trial connected", "AV1 Main 8-bit is active at the trial's 100 Mbps budget / 120 Hz. Use Experimental AV1 > Restore HEVC now to end it.", ToolTipIcon.Info);
+            Balloon("AV1 trial connected", $"AV1 Main 8-bit trial connected at 100 Mbps / {_av1Trial.TrialFps} Hz. Actual headset presentation still needs verification. Use Experimental AV1 > Restore HEVC now to end it.", ToolTipIcon.Info);
             TrayLog("AV1 trial ready: " + result.Message);
         }
         finally { password = ""; RefreshAv1Menu(); }
@@ -693,3 +697,4 @@ public sealed partial class TrayApp : ApplicationContext
 
     private static string Truncate(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
 }
+

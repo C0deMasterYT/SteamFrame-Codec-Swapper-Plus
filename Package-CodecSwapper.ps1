@@ -8,6 +8,8 @@ param(
     [switch]$BuildBackend,
     # Include the separately gated, exact-build 8-bit AV1 paired trial (requires a validated Frame module/source archive).
     [switch]$IncludeExperimentalAV1,
+    # Stock 7.2 AV1/8-bit trial: no replacement module or GPL module source archive.
+    [switch]$IncludeStock72AV1,
     # Bundle the .NET runtime so users need nothing installed (larger download). Pass -SelfContained:$false for a small build.
     [bool]$SelfContained = $true,
     # Also write CodecSwapper.zip next to the output folder.
@@ -18,6 +20,13 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+    if ($IncludeExperimentalAV1 -and $IncludeStock72AV1) { throw 'Choose a single AV1 trial package.' }
+    if ($IncludeStock72AV1) {
+        $stock72Helper = Join-Path $PSScriptRoot 'Frame\AV1\stock72\root_stock72.py'
+        if (-not (Select-String -LiteralPath $stock72Helper -Pattern "^MODULE_SHA = '[0-9a-f]{64}'$" -Quiet)) {
+            throw 'The stock 7.2 module fingerprint is not pinned yet. Do not enable the trial until the exact tested module is recorded.'
+        }
+    }
     function Test-InUse([string]$directory) {
         $prefix = [IO.Path]::GetFullPath($directory).TrimEnd([char]92) + [char]92
         [bool](Get-Process -Name CodecSwapper -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
@@ -76,16 +85,18 @@ try {
         }
     }
 
-    if ($IncludeExperimentalAV1) {
-        $av1Assets = Join-Path $PSScriptRoot 'artifacts\AV1Lab\Frame'
-        $av1Module = Join-Path $av1Assets 'steam-frame-av1-lab.ko'
-        $av1Source = Join-Path $av1Assets 'decoder-source.zip'
-        if (-not (Test-Path -LiteralPath $av1Module) -or -not (Test-Path -LiteralPath $av1Source)) {
-            throw 'Experimental AV1 needs artifacts\AV1Lab\Frame\steam-frame-av1-lab.ko and decoder-source.zip. Build and fingerprint the exact Frame candidate first; see Frame\AV1\README.md.'
-        }
-        $moduleHash = (Get-FileHash -LiteralPath $av1Module -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($moduleHash -ne 'c83ea764512488af7e9c3a357d78c21a4f32d4d193c39de01bb075226d440339') {
-            throw "Frame AV1 module fingerprint is not the independently validated reference ($moduleHash). No AV1 package was created."
+    if ($IncludeExperimentalAV1 -or $IncludeStock72AV1) {
+        if ($IncludeExperimentalAV1) {
+            $av1Assets = Join-Path $PSScriptRoot 'artifacts\AV1Lab\Frame'
+            $av1Module = Join-Path $av1Assets 'steam-frame-av1-lab.ko'
+            $av1Source = Join-Path $av1Assets 'decoder-source.zip'
+            if (-not (Test-Path -LiteralPath $av1Module) -or -not (Test-Path -LiteralPath $av1Source)) {
+                throw 'Experimental AV1 needs artifacts\AV1Lab\Frame\steam-frame-av1-lab.ko and decoder-source.zip. Build and fingerprint the exact Frame candidate first; see Frame\AV1\README.md.'
+            }
+            $moduleHash = (Get-FileHash -LiteralPath $av1Module -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($moduleHash -ne 'c83ea764512488af7e9c3a357d78c21a4f32d4d193c39de01bb075226d440339') {
+                throw "Frame AV1 module fingerprint is not the independently validated reference ($moduleHash). No AV1 package was created."
+            }
         }
         $av1BackendBuild = Join-Path ([IO.Path]::GetTempPath()) ('av1lab-' + [guid]::NewGuid().ToString('N'))
         $av1 = Join-Path $lab 'AV1'
@@ -103,11 +114,19 @@ try {
         } finally {
             if (Test-Path -LiteralPath $av1BackendBuild) { Remove-Item -LiteralPath $av1BackendBuild -Recurse -Force }
         }
-        foreach ($file in @('codec_supervisor.py', 'root_session.py', 'frame_cef_stdio.py', 'frame_rate_remote.py', 'start_stream.js', 'stop_stream.js', 'README.md', 'decoder-build.md', 'GPL-2.0-only.txt')) {
+        foreach ($file in @('codec_supervisor.py', 'frame_cef_stdio.py', 'frame_rate_remote.py', 'start_stream.js', 'stop_stream.js')) {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Frame\AV1\$file") -Destination $av1
         }
-        Copy-Item -LiteralPath $av1Module -Destination $av1PackageAssets
-        Copy-Item -LiteralPath $av1Source -Destination $av1PackageAssets
+        if ($IncludeStock72AV1) {
+            Copy-Item -LiteralPath $stock72Helper -Destination $av1
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Frame\AV1\stock72\README.md') -Destination $av1
+        } else {
+            foreach ($file in @('root_session.py', 'README.md', 'decoder-build.md', 'GPL-2.0-only.txt')) {
+                Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Frame\AV1\$file") -Destination $av1
+            }
+            Copy-Item -LiteralPath $av1Module -Destination $av1PackageAssets
+            Copy-Item -LiteralPath $av1Source -Destination $av1PackageAssets
+        }
     }
     # The same hook DLL doubles as the optional SteamVR driver (the tray's "SteamVR driver" menu installs it).
     $driverPackage = Join-Path $lab 'Backend\Driver'
@@ -117,10 +136,12 @@ try {
     foreach ($file in @('CodecSwapper.exe', 'CodecLab\session_supervisor.py', 'CodecLab\runtime\python.exe', 'CodecLab\Backend\hook_control.exe', 'CodecLab\Backend\SteamFrameH264Hook.dll', 'Native\SteamFrameEncoderProbe.dll', 'Native\SteamFrameBenchmark.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "Package is incomplete: $file is missing." }
     }
-    if ($IncludeExperimentalAV1) {
-        foreach ($file in @('CodecLab\AV1\codec_supervisor.py', 'CodecLab\AV1\Backend\SteamFrameAV1Backend.dll',
-                            'CodecLab\AV1\Backend\trial_control.exe', 'CodecLab\AV1\Assets\steam-frame-av1-lab.ko',
-                            'CodecLab\AV1\Assets\decoder-source.zip')) {
+    if ($IncludeExperimentalAV1 -or $IncludeStock72AV1) {
+        $av1Required = @('CodecLab\AV1\codec_supervisor.py', 'CodecLab\AV1\Backend\SteamFrameAV1Backend.dll',
+                         'CodecLab\AV1\Backend\trial_control.exe')
+        if ($IncludeStock72AV1) { $av1Required += 'CodecLab\AV1\root_stock72.py' }
+        else { $av1Required += @('CodecLab\AV1\root_session.py', 'CodecLab\AV1\Assets\steam-frame-av1-lab.ko', 'CodecLab\AV1\Assets\decoder-source.zip') }
+        foreach ($file in $av1Required) {
             if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "AV1 package is incomplete: $file is missing." }
         }
     }
@@ -132,3 +153,4 @@ try {
     }
     Write-Host "SteamFrame Codec Swapper is ready: $(Join-Path $out 'CodecSwapper.exe')"
 } finally { Pop-Location }
+

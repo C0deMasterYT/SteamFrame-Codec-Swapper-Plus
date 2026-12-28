@@ -105,6 +105,8 @@ class HostSettingsTests(unittest.TestCase):
   self.assertEqual(service.codec_host_values('AV1',100,{'streamFormatWidth':1280})['streamFormatWidth'],1280)
   self.assertEqual(service.codec_host_values('AV1',100,{'streamFormatWidth':2048})['streamFormatWidth'],1536)
   self.assertEqual(service.codec_host_values('AV1',100,{})['streamFormatWidth'],1536)
+ def test_stock72_uses_conservative_width(self):
+  self.assertEqual(service.codec_host_values('AV1',100,{'streamFormatWidth':1536},stock72=True)['streamFormatWidth'],1024)
  def test_interrupted_session_restores_the_originals_it_saved(self):
   self.instance.load_host_state()
   with patch.object(self.instance,'server_pid',return_value=0):self.instance.save_host_settings('H.264',400,120)
@@ -126,8 +128,21 @@ class HostSettingsTests(unittest.TestCase):
 class SessionLifecycleTests(unittest.TestCase):
  def make(self):
   instance=object.__new__(service.Supervisor)
-  instance.status={'target_mbps':300,'fps':90};instance.pid=0;instance.watch=None
+  instance.status={'target_mbps':300,'fps':90};instance.pid=0;instance.watch=None;instance.original_frame_rate=None
   return instance
+ def test_stock72_refuses_h264_before_stopping_stream(self):
+  instance=self.make();instance.stock72=True
+  with patch.object(instance,'stop_server') as stop:
+   with self.assertRaisesRegex(RuntimeError,'AV1 or stock HEVC'):
+    instance.switch('H.264',100,90)
+   stop.assert_not_called()
+ def test_stock72_first_trial_limits(self):
+  instance=self.make();instance.stock72=True
+  with patch.object(instance,'stop_server') as stop:
+   for target,fps in ((100,120),(150,90)):
+    with self.assertRaisesRegex(RuntimeError,'90 Hz'):
+     instance.switch('AV1',target,fps)
+   stop.assert_not_called()
  def test_codec_budget_is_not_fixed_so_steamvr_can_lower_it(self):
   instance=self.make();instance.steam=pathlib.Path(r'C:\Steam');instance.backend=pathlib.Path(r'C:\CodecLab\Backend')
   with patch.object(service.subprocess,'Popen'),patch.object(service.subprocess,'run',return_value=MagicMock(returncode=0)) as run,\
@@ -151,3 +166,4 @@ class SessionLifecycleTests(unittest.TestCase):
    instance.recover()
   stop.assert_not_called();save.assert_not_called();start.assert_not_called()
 if __name__=='__main__':unittest.main()
+

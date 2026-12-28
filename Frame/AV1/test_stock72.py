@@ -1,0 +1,117 @@
+"""Stock 7.2 regression tests; no ioctls, real mount or module operation."""
+import pathlib
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+from stock72 import root_stock72 as stock
+
+
+class Stock72Tests(unittest.TestCase):
+    def test_patch_is_exact_and_rejects_modified_input(self):
+        data = bytearray(0x36000)
+        data[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<H', data, 18, 183)
+        struct.pack_into('<Q', data, 32, 64)
+        struct.pack_into('<HH', data, 54, 56, 1)
+        struct.pack_into('<IIQQQQ', data, 64, 1, 5, 0, 0, 0, len(data))
+        result = bytearray(data)
+        for offset, before, after in stock.PATCHES:
+            struct.pack_into('<I', data, offset, before)
+            struct.pack_into('<I', result, offset, after)
+        with patch.object(stock, 'CLIENT_STOCK_SHA', stock.digest(data)), \
+             patch.object(stock, 'CLIENT_TRIAL_SHA', stock.digest(result)):
+            self.assertEqual(stock.make_client(data), result)
+            data[1000] ^= 1
+            with self.assertRaisesRegex(RuntimeError, 'fingerprint'):
+                stock.make_client(data)
+
+    def test_mount_and_restore_only_exact_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = stock.Session()
+            session.prepared = True
+            session.decoder = 7
+            session.source = pathlib.Path(directory) / 'candidate'
+            candidate = b'candidate'
+            session.source.write_bytes(candidate)
+            state = {'mounted': False}
+            def command(args, **kwargs):
+                if args[0] == 'v4l2-ctl':
+                    return "'AV01'"
+                if args[0] == 'mount':
+                    self.assertEqual(args[1:], ['--bind', str(session.source), str(stock.CLIENT)])
+                    state['mounted'] = True
+                elif args[0] == 'umount':
+                    self.assertEqual(args[1:], [str(stock.CLIENT)])
+                    state['mounted'] = False
+                else:
+                    self.fail('Unexpected command: ' + str(args))
+            def digest(path):
+                if path == session.source or state['mounted']:
+                    return stock.digest(candidate)
+                return stock.CLIENT_STOCK_SHA
+            with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
+                 patch.object(stock, 'read_digest', side_effect=digest), \
+                 patch.object(stock, 'CLIENT_TRIAL_SHA', stock.digest(candidate)), \
+                 patch.object(stock, 'client_mount_count', side_effect=lambda: int(state['mounted'])), \
+                 patch.object(stock, 'file_identity', return_value=(1, 2)), \
+                 patch.object(stock, 'command', side_effect=command), \
+                 patch.object(session, 'decoder_users', return_value=[]), \
+                 patch.object(session, 'stop_patched_processes'):
+                self.assertTrue(session.client_av1()['mounted'])
+                self.assertTrue(session.attempted)
+                self.assertTrue(session.client_stock()['restored'])
+                self.assertFalse(state['mounted'])
+                self.assertFalse(session.attempted)
+
+    def test_foreign_mount_is_never_removed(self):
+        session = stock.Session()
+        with patch.object(stock, 'client_mount_count', return_value=1), \
+             patch.object(stock, 'command') as command:
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected VRLink mount'):
+                session.client_stock()
+            command.assert_not_called()
+
+    def test_busy_decoder_refuses_activation(self):
+        session = stock.Session()
+        session.prepared = True
+        session.decoder = 7
+        with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
+             patch.object(session, 'stock_client'), \
+             patch.object(session, 'decoder_users', return_value=[{'pid': 1}]), \
+             patch.object(stock, 'command') as command:
+            with self.assertRaisesRegex(RuntimeError, 'in use'):
+                session.client_av1()
+            command.assert_not_called()
+
+    def test_unknown_kernel_refuses_before_file_operations(self):
+        with patch.object(stock.os, 'uname', return_value=Mock(release='other'), create=True), \
+             patch.object(stock, 'read_digest') as read:
+            with self.assertRaisesRegex(RuntimeError, 'Unsupported kernel'):
+                stock.stock_guard()
+            read.assert_not_called()
+
+    def test_missing_module_pin_refuses_before_file_operations(self):
+        with patch.object(stock.os, 'uname', return_value=Mock(release=stock.RELEASE), create=True), \
+             patch.object(stock, 'MODULE_SHA', 'PENDING'), patch.object(stock, 'read_digest') as read:
+            with self.assertRaisesRegex(RuntimeError, 'fingerprint has not been pinned'):
+                stock.stock_guard()
+            read.assert_not_called()
+
+    def test_mount_failure_rolls_back_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = stock.Session()
+            session.source = pathlib.Path(directory) / 'candidate'
+            session.source.write_bytes(b'candidate')
+            with patch.object(session, 'load_av1'), \
+                 patch.object(stock, 'read_digest', return_value=stock.CLIENT_TRIAL_SHA), \
+                 patch.object(stock, 'command', side_effect=RuntimeError('mount failed')), \
+                 patch.object(session, 'client_stock') as restore:
+                with self.assertRaisesRegex(RuntimeError, 'mount failed'):
+                    session.client_av1()
+                restore.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,11 +1,11 @@
-# Stock Steam Frame 7.2 AV1 investigation (offline only)
+# Stock Steam Frame 7.2 AV1: functional decoder test and guarded paired trial
 
-This is an isolated diagnostic path, **not** a replacement for the old paired AV1 trial. The old trial remains pinned to its original 6.18 build; do not override its checks.
+The old paired trial remains pinned to its original 6.18 build. The stock 7.2 route is separate, uses the existing driver, and never loads or unloads any kernel module. The new paired package is gated on the exact tested stock module fingerprint. No live PCVR trial has yet been completed.
 
 ## Observed device and client
 
 - Kernel: `7.2.0-g72c2485b7cd2`.
-- Stock module: `qcom_iris`, installed as `kernel/drivers/media/platform/qcom/iris/qcom-iris.ko`.
+- Stock module: `qcom_iris`, installed as `kernel/drivers/media/platform/qcom/iris/qcom-iris.ko`. Exact module SHA256 pending; the paired package intentionally refuses to build until it is recorded.
 - Existing firmware SHA256: `7b829fc1c8ce7cca836d10e898b99c5bcbd86e22073b690147168c9d0a5de378`.
 - Stock VRLink SHA256: `8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f`.
 - User's decoder `/dev/video-dec0` enumerates AV01 and NV12/Q08C/P010/Q10C, AV1 Main profile, level up to 6.1. Enumeration alone does not demonstrate successful decoding or guarantee every coded-input/capture-format combination.
@@ -56,8 +56,34 @@ python Frame/AV1/stock72/stage_client.py .\vrlink-7.2.0 .\vrlink-7.2.0-av1-candi
 
 This checks the executable SHA, AArch64 ELF executable load ranges, original instructions and final SHA. It refuses in-place changes or existing output. Only a local candidate is written; do not copy it back to the installed path or launch it. The uploaded executable and candidate are not redistributed in the repository.
 
+## 3. Device results (reported by the tester)
+
+All three hardware test runs on stock `iris_driver` completed successfully. Input: 90 coded frames at 512x512, nominal 90 fps, unpaced.
+
+| Input and capture | Functional | Decoded / expected | Errors, missing, empty, identity errors | P99 latency (ms) |
+| --- | --- | ---: | ---: | ---: |
+| AV1 8-bit / NV12 | Pass, first-frame pixel match | 90/90 | 0 | 5.56069 |
+| AV1 8-bit / Q08C | Pass, pixels not checked | 90/90 | 0 | 4.09581 |
+| AV1 10-bit / Q10C | Pass, pixels not checked | 90/90 | 0 | 9.19641 |
+
+All runs drained cleanly. Q10C capture reported padded width 576 and stride 768 (coded width 512). The two compressed runs did not compare pixels, and none of the runs was paced or measured at headset resolution or 120 Hz. These are functional results, not a live VR throughput or display test.
+
+## 4. Guarded paired trial (first live test, 8-bit only)
+
+Once the exact module SHA is pinned in root_stock72.py, use this distinct package switch on Windows:
+
+```powershell
+.\Tools\Prepare-CodecLab.ps1
+.\Package-CodecSwapper.ps1 -BuildBackend -IncludeStock72AV1
+```
+
+Do not use the legacy `-IncludeExperimentalAV1` switch for 7.2. The stock package contains no replacement module or module-source archive. Do not override a failed fingerprint gate. For the first test, exit previous H.264/AV1 sessions, select Experimental AV1 in the tray and start at 100 Mbps / 90 Hz, dedicated dongle only, with a conservative 1024 stream width; the service saves and restores the previous settings. The root helper sends no kernel lifecycle commands. It stages a verified copy in /run, temporarily bind-mounts it over the installed client, checks the correct executable actually opened the decoder, and restores the stock path on normal close or helper EOF/expiry. A changed hash, unexpected mount or busy decoder refuses activation. The host adapter remains 8-bit. No 6 GHz multilink, live 10-bit, or 1 Gbps is enabled.
+
+If a trial is interrupted, choose Restore HEVC now when the UI is still live. If restoration is unconfirmed, stop SteamVR, reboot the Frame to clear the temporary mount, and verify the stock VRLink SHA before retrying. Do not edit SteamOS files or force an unmount. Check the host session status and saved SteamVR settings before subsequent attempts. Temporary mount and rollback have not yet been tested on a real Frame.
+
 ## Validation and next steps
 
 Locally verified the candidate against the user's uploaded executable, including refusal of mismatched input and existing output. Only six bytes across the two instructions change. Compiled the helper on a Linux x86-64 host, encoded 90-frame 512x512 AV1 Main 8-bit and Main 10-bit IVF clips using libaom, and verified the helper's input inspection; no Frame hardware device was opened there.
 
-The stock driver must actually decode before working on the paired session: collect the driver fingerprint, test 8-bit and 10-bit decode/capture separately, evaluate temporary client binding and restore, and test host bridge/Frame presentation. The existing paired host adapter is 8-bit only. Keep live AV1 disabled on 7.2 until that review passes. No 1 Gbps streaming or live 10-bit support is enabled by this change.
+The tester demonstrated all three stock hardware decoding paths. The exact stock module SHA is still required to unlock packaging. The paired root and Windows supervisor lifecycle were covered by local mock tests; Windows build and live client mount, rollback, host encoder handshake, and presentation remain untested. No live 10-bit or 1 Gbps support is enabled.
+

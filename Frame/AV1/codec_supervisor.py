@@ -3,7 +3,7 @@
 Only exact-build temporary client mounts/decoder changes are supported. UI
 requests are fixed codec operations; this is not an arbitrary command broker.
 """
-import argparse,base64,ctypes as c,json,os,pathlib,queue,re,subprocess,sys,threading,time,uuid
+import argparse,base64,ctypes as c,json,os,pathlib,queue,re,shlex,subprocess,sys,threading,time,uuid
 
 MODES=('HEVC','AV1','H.264')
 # Stream settings a paired session changes. HEVC restores the values found before the session.
@@ -87,8 +87,9 @@ def host_original(current,saved):
  if isinstance(saved,dict) and saved.get('protocol_version')==1 and isinstance(saved.get('original'),dict) and \
     saved.get('applied') is not None and saved.get('applied')==current and set(saved['original'])<=set(HOST_KEYS):return dict(saved['original'])
  return dict(current)
-def codec_host_values(codec,target,original):
+def codec_host_values(codec,target,original,stock72=False):
  width=original.get('streamFormatWidth',1536)
+ if stock72:width=1024
  return {'targetBandwidth':float(target),'recommendedBandwidthMbit':target,'automaticBandwidth':False,'allowMultipleLinks':False,
   'automaticStreamFormatWidth':False,'streamFormatWidth':1024 if codec=='H.264' else width if type(width) is int and 128<=width<=1536 else 1536}
 
@@ -101,6 +102,8 @@ class Supervisor:
   # This AV1 companion is packaged in CodecLab/AV1, independently of the legacy H.264 service.
   self.package=pathlib.Path(__file__).resolve().parent
   self.backend=self.package/'Backend';self.config=config
+  self.stock72=(self.package/'root_stock72.py').is_file()
+  if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>100):raise ValueError('Stock 7.2 first trial requires AV1 at 90 Hz and at most 100 Mbps')
   for name in ('ssh_key','ssh_known_hosts'):
    path=pathlib.Path(config[name]);
    if not path.is_absolute() or not path.is_file():raise ValueError('Paired SSH files are unavailable')
@@ -166,24 +169,32 @@ class Supervisor:
   return response['result']
  def authenticate(self,password):
   self.phase='Frame staging and authentication'
-  self.command([self.ssh,*self.options,'steamos@10.35.78.1',
-   'mkdir -p /tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate'])
-  self.command([self.scp,*self.options,self.package/'root_session.py',
-   'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/root_session.py'])
-  self.command([self.scp,*self.options,self.package/'Assets/steam-frame-av1-lab.ko',
-   'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate/steam-frame-av1-lab.ko'])
+  if self.stock72:
+   # Send the fixed audited helper as code to the authenticated root Python
+   # process. No user-writable remote script or module is staged.
+   encoded=base64.b64encode((self.package/'root_stock72.py').read_bytes()).decode('ascii')
+   root_command="sudo -k -S -p '' /usr/bin/python3 -c "+shlex.quote("import base64;exec(base64.b64decode("+repr(encoded)+"))")
+  else:
+   self.command([self.ssh,*self.options,'steamos@10.35.78.1',
+    'mkdir -p /tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate'])
+   self.command([self.scp,*self.options,self.package/'root_session.py',
+    'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/root_session.py'])
+   self.command([self.scp,*self.options,self.package/'Assets/steam-frame-av1-lab.ko',
+    'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate/steam-frame-av1-lab.ko'])
+   root_command="sudo -k -S -p '' /usr/bin/python3 /tmp/steam-frame-av1-lab-20261011/root_session.py"
   self.root_started=time.monotonic()
-  self.root=subprocess.Popen([str(self.ssh),*self.options,'steamos@10.35.78.1',
-   "sudo -k -S -p '' /usr/bin/python3 /tmp/steam-frame-av1-lab-20261011/root_session.py"],
+  self.root=subprocess.Popen([str(self.ssh),*self.options,'steamos@10.35.78.1',root_command],
    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,creationflags=subprocess.CREATE_NO_WINDOW)
   def replies():
    for line in self.root.stdout:self.root_replies.put(line)
    self.root_replies.put(None)
   threading.Thread(target=replies,daemon=True).start()
   self.root.stdin.write(password+'\n');self.root.stdin.flush();password=None
-  if not self.root_receive(15).get('root_ready'):raise RuntimeError('Frame administrator authentication failed.')
+  greeting=self.root_receive(15)
+  if not greeting.get('root_ready') or bool(greeting.get('stock_driver_path'))!=self.stock72:raise RuntimeError('Frame administrator session did not match the packaged trial.')
   inventory=self.action('inventory')
-  if inventory['current_driver']!='qcom-iris' or inventory['client_sha256']!='31addef0c9553d3770b5570487699e96d70271d4073cd6c03b080fdee6ae2153':
+  expected_stock='8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f' if self.stock72 else '31addef0c9553d3770b5570487699e96d70271d4073cd6c03b080fdee6ae2153'
+  if inventory['current_driver']!='qcom-iris' or inventory['client_sha256']!=expected_stock or inventory['client_trial_active']:
    raise RuntimeError('Another codec trial is active. Restore it before starting this session.')
   self.action('prepare')
   self.authenticated=True
@@ -237,7 +248,7 @@ class Supervisor:
    self.host_state['applied']=None;self.host_state['applied_preferred_refresh']=None;atomic_json(self.host_path,self.host_state)
   else:
    steamvr['preferredRefreshRate']=fps
-   applied=codec_host_values(codec,target,original)
+   applied=codec_host_values(codec,target,original,getattr(self,'stock72',False))
    # Record the session's values first so an interrupted session can still be restored.
    self.host_state['applied']=applied;self.host_state['applied_preferred_refresh']=fps;atomic_json(self.host_path,self.host_state)
    driver.update(applied);atomic_json(path,data)
@@ -272,6 +283,9 @@ class Supervisor:
    ' fps. See encoder-failure.json in the codec session directory.')
  def switch(self,codec,target,fps,operation_id=''):
   validate_mode(codec,target,fps)
+  if getattr(self,'stock72',False):
+   if codec=='H.264':raise RuntimeError('Stock 7.2 trial supports AV1 or stock HEVC only')
+   if codec=='AV1' and (fps!=90 or target>100):raise RuntimeError('Stock 7.2 first trial requires 90 Hz and at most 100 Mbps')
   self.update(state='switching',active_codec='Unknown',operation_id=operation_id,last_result=None,
    message='Reconnecting SteamVR and the Frame with matching codecs.')
   self.experimental=True
@@ -295,8 +309,14 @@ class Supervisor:
   deadline=time.monotonic()+20;ready=False
   while time.monotonic()<deadline:
    receiver=self.action('inventory')
-   expected='steam-frame-av1-lab' if codec=='AV1' else 'qcom-iris'
-   if receiver['current_driver']==expected and receiver['open_decoder_users']:
+   stock72=getattr(self,'stock72',False)
+   expected='steam-frame-av1-lab' if codec=='AV1' and not stock72 else 'qcom-iris'
+   users=receiver['open_decoder_users']
+   if stock72 and codec=='AV1':
+    # An unrelated decoder open is not evidence the patched client is running.
+    users=[user for user in users if user.get('patched_client')]
+    if receiver['client_codec']!='AV1' or not receiver['client_trial_active']:raise RuntimeError('Temporary AV1 client mount has disappeared.')
+   if receiver['current_driver']==expected and users:
     if codec=='HEVC':ready=True;break
     state=self.stats();identity=self.stats('identity')
     self.check_encoder_errors(state,codec,target,fps)
@@ -307,7 +327,7 @@ class Supervisor:
   if not ready:raise RuntimeError('Matching hardware stream did not start.')
   self.experimental=codec!='HEVC'
   self.update(state='ready',active_codec=codec,target_mbps=target,fps=fps,stream_pid=self.pid,
-   message=codec+' connected over the dedicated dongle.',last_result={'ok':True},operation_id=operation_id)
+   message='AV1 encoder active; patched stock decoder client opened. Verify headset output.' if getattr(self,'stock72',False) and codec=='AV1' else codec+' connected over the dedicated dongle.',last_result={'ok':True},operation_id=operation_id)
  def recover(self,restart=True):
   """Restore the stock Frame client/decoder and the user's HEVC settings.
 
@@ -368,6 +388,7 @@ class Supervisor:
     finally:
      if self.root and self.root.poll() is None:
       self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close();self.root.wait(timeout=20)
+      if getattr(self,'stock72',False) and self.root.returncode:raise RuntimeError('Frame root helper did not confirm clean exit.')
    elif self.root and self.root.poll() is None:self.root.stdin.close();self.root.wait(timeout=20)
    if self.watch:self.watch.close();self.watch=None
    self.stop_heartbeat.set()
@@ -401,3 +422,4 @@ def main():
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+

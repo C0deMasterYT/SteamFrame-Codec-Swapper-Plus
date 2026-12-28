@@ -12,6 +12,8 @@ internal sealed class Av1TrialController
 {
     public const int TargetMbps = 100;
     public const int Fps = 120;
+    public bool UsesStock72 => File.Exists(Path.Combine(_packageDirectory, "root_stock72.py"));
+    public int TrialFps => UsesStock72 ? 90 : Fps;
 
     private readonly string _packageDirectory;
     private readonly string _runtimeDirectory;
@@ -32,17 +34,21 @@ internal sealed class Av1TrialController
         {
             Path.Combine(_runtimeDirectory, "python.exe"),
             Path.Combine(_packageDirectory, "codec_supervisor.py"),
-            Path.Combine(_packageDirectory, "root_session.py"),
             Path.Combine(_packageDirectory, "Backend", "SteamFrameAV1Backend.dll"),
             Path.Combine(_packageDirectory, "Backend", "trial_control.exe"),
-            Path.Combine(_packageDirectory, "Assets", "steam-frame-av1-lab.ko"),
-            Path.Combine(_packageDirectory, "Assets", "decoder-source.zip")
+            Path.Combine(_packageDirectory, UsesStock72 ? "root_stock72.py" : "root_session.py")
         };
+        if (!UsesStock72)
+            required = required.Concat(new[]
+            {
+                Path.Combine(_packageDirectory, "Assets", "steam-frame-av1-lab.ko"),
+                Path.Combine(_packageDirectory, "Assets", "decoder-source.zip")
+            }).ToArray();
         var missing = required.FirstOrDefault(path => !File.Exists(path));
         if (missing is not null)
         {
             reason = "AV1 trial package is incomplete: " + Path.GetRelativePath(AppContext.BaseDirectory, missing) +
-                ". Build the matching Frame decoder candidate and package with -IncludeExperimentalAV1.";
+                ". Package using -IncludeStock72AV1 for audited stock 7.2, or build the validated legacy module with -IncludeExperimentalAV1.";
             return false;
         }
         reason = "";
@@ -129,7 +135,7 @@ internal sealed class Av1TrialController
                 ssh_key = Path.GetFullPath(preferences.SshKey),
                 ssh_known_hosts = Path.GetFullPath(preferences.SshKnownHosts),
                 target_mbps = TargetMbps,
-                fps = Fps
+                fps = TrialFps
             };
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(config), cancellationToken)
                 .ConfigureAwait(false);
@@ -283,3 +289,4 @@ internal sealed record Av1TrialSnapshot(
         new("not-started", "Unknown", "No AV1 trial has been started.", 0, 0,
             Av1TrialController.TargetMbps, Av1TrialController.Fps, false, false, false);
 }
+
