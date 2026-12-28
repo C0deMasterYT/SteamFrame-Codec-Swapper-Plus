@@ -25,9 +25,9 @@ This forked repository uses AI generated code. I don't like using AI for coding 
 1. **On the Frame:** turn on Developer Mode and set a user password (Developer → Set User Password).
 2. **Build this branch** using the [Windows build instructions](docs/stream-profiles.md) or extract the whole matching package. Keep the CodecLab and Native folders beside CodecSwapper.exe.
 3. **Run CodecSwapper.exe** from that folder. Local builds are unsigned. Check the source and location before launching.
-4. **Follow the setup window.** The app shows the Frame's fingerprint to trust once, creates its own SSH key and asks for the Frame password once. The password goes to Windows Credential Manager only after the Frame accepts it; it is never written to a file.
-5. With SteamVR closed, use **Drivers → SteamVR driver → Install (or update)** in the desktop window for H.264 and HEVC encoder options. Updating removes the retired Codec Swapper settings page.
-6. Use the main desktop window or the **Codec Swapper** dashboard tab. SteamVR Settings keeps the Steam Link page. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
+4. Open **Setup and driver patches → Set up or check Frame**. The connection wizard also opens on the first manual launch if pairing is missing. Wake the headset, confirm the address and review the fingerprint. Enter the Frame user password when prompted. A successful connection check returns you to the driver controls when you choose **Continue to drivers**.
+5. Close SteamVR. Under **Codec Swapper SteamVR driver**, select **Install or update** for H.264 and HEVC encoder options. The separate Steam Link bitrate and slider patches are optional. Use **Refresh status** to check installed files.
+6. Choose **Go to stream settings** or open the **Codec Swapper** dashboard tab. SteamVR Settings keeps the Steam Link page. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
 
 The desktop opens on launch. Minimize it to the taskbar to keep codec management and the VR dashboard running. Closing it or choosing App → Exit requests codec restoration and closes the app. There is no system tray menu. The dashboard remains available even with the wrist HUD hidden.
 

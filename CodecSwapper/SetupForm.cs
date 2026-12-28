@@ -14,6 +14,8 @@ public sealed class SetupForm : Form
     private readonly Button _action = new() { Text = "", AutoSize = true, Visible = false };
     private readonly Button _close = new() { Text = "Close", AutoSize = true };
     private SetupReport? _report;
+    private readonly CancellationTokenSource _closing = new();
+    public string LastResult { get; private set; } = "";
     private bool _checking;
     private bool _prompting;
     private readonly SplitContainer _middle = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
@@ -23,7 +25,7 @@ public sealed class SetupForm : Form
         _check = check; _preferences = preferences;
         Text = "SteamFrame Codec Swapper setup";
         Icon = TrayIcons.For(TrayState.Disarmed);
-        StartPosition = FormStartPosition.CenterScreen;
+        StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(640, 560);
@@ -44,6 +46,21 @@ public sealed class SetupForm : Form
         Load += (_, _) => _middle.SplitterDistance = Math.Max(_middle.Panel1MinSize, _middle.Height - 130 * DeviceDpi / 96);
         _steps.Resize += (_, _) => FitColumns();
         AcceptButton = _recheck; CancelButton = _close;
+        _host.TextChanged += (_, _) =>
+        {
+            if (_checking) return;
+            _report = null;
+            _action.Visible = false;
+            _steps.Items.Clear();
+            _detail.Text = "Choose Check again to verify this address.";
+            _close.Text = "Close";
+        };
+        FormClosing += (_, e) =>
+        {
+            if (!_checking || e.CloseReason == CloseReason.WindowsShutDown) return;
+            e.Cancel = true;
+            _closing.Cancel();
+        };
         _close.Click += (_, _) => Close();
         _recheck.Click += async (_, _) => await RunAsync(null);
         _action.Click += async (_, _) => await ActAsync();
@@ -54,18 +71,35 @@ public sealed class SetupForm : Form
     {
         if (_checking) return;
         _checking = true;
-        _recheck.Enabled = _action.Enabled = false;
+        _recheck.Enabled = _action.Enabled = _host.Enabled = false;
+        _action.Visible = false;
+        _report = null;
+        _close.Text = "Cancel";
+        LastResult = "";
         _detail.Text = "Checking…";
         try
         {
             var host = _host.Text.Trim();
             if (!FrameAddress.IsValid(host)) { _detail.Text = "Enter the Frame's name (for example frame) or an IPv4 address."; return; }
             if (_preferences.SshHost != host) { _preferences.SshHost = host; }
-            _report = await _check.RunAsync(password);
+            _report = await _check.RunAsync(password, _closing.Token);
+            if (_closing.IsCancellationRequested || IsDisposed) return;
+            _host.Text = _check.Host;
+            LastResult = _report.Blocking is { } failure ? failure.Detail : $"Connection verified at {DateTime.Now:t}.";
             Fill();
         }
-        catch (Exception error) { _detail.Text = "The check could not run: " + error.Message; }
-        finally { _checking = false; _recheck.Enabled = _action.Enabled = true; }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+        catch (Exception error) { _detail.Text = LastResult = "The check could not run: " + error.Message; }
+        finally
+        {
+            _checking = false;
+            if (!IsDisposed)
+            {
+                _recheck.Enabled = _action.Enabled = _host.Enabled = true;
+                _close.Text = _report?.IsComplete == true ? "Continue to drivers" : "Close";
+                if (_closing.IsCancellationRequested) Close();
+            }
+        }
     }
 
     private void Fill()
@@ -73,18 +107,20 @@ public sealed class SetupForm : Form
         _steps.Items.Clear();
         foreach (var step in _report!.Steps)
         {
-            var label = step.State switch { StepState.Ok => "OK", StepState.NeedsAction => "Needs you", StepState.Failed => "Problem", _ => "Waiting" };
+            var label = step.Id == SetupCheck.PatchStep ? "Optional" : step.State switch { StepState.Ok => "OK", StepState.NeedsAction => "Needs you", StepState.Failed => "Problem", _ => "Waiting" };
             _steps.Items.Add(new ListViewItem([step.Title, label, step.Detail.Length > 40 ? step.Detail[..39] + "…" : step.Detail]) { Tag = step });
         }
         FitSteps();
         var next = _report.Blocking;
         if (next is not null && _steps.Items.Count > 0) _steps.Items[_report.Steps.ToList().IndexOf(next)].Selected = true;
-        _action.Visible = next is { Id: "hostkey" or "password" or "key" or "login" } && next.State is StepState.NeedsAction;
+        _action.Visible = next is { Id: "hostkey" or "password" or "key" or "login", State: StepState.NeedsAction } ||
+            next?.RetryPassword == true;
         _action.Text = next?.Id switch { "hostkey" => "Review host key…", "password" or "login" => "Enter Frame password…", "key" => "Choose key file…", _ => "" };
-        if (next is null) _detail.Text = "Everything is ready. Close this window and choose a codec in the main window.";
+        if (next is null) _detail.Text = "Frame connection verified. Continue to review the encoder driver and optional Steam Link patches.";
         else ShowDetail();
         // The step that stops everything opens its own dialog: setup cannot go on without it, so it should not wait for a button press.
-        if (_action.Visible) BeginInvoke(async () => { Activate(); await ActAsync(); });
+        if (_action.Visible && next?.State == StepState.NeedsAction)
+            BeginInvoke(new Action(async () => { if (Visible && !_closing.IsCancellationRequested) { Activate(); await ActAsync(); } }));
     }
 
     /// <summary>Every step is visible without scrolling: the window grows when the list needs more room than it has.</summary>
@@ -111,6 +147,12 @@ public sealed class SetupForm : Form
     private void ShowDetail()
     {
         if (_steps.SelectedItems.Count == 1 && _steps.SelectedItems[0].Tag is SetupStep step) _detail.Text = step.Title + "\n\n" + step.Detail;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _closing.Dispose();
+        base.Dispose(disposing);
     }
 
     private async Task ActAsync()

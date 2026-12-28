@@ -31,19 +31,19 @@ None of these tests modify your Steam configuration, and none load anything into
 
 ## Package
 
-`Package-CodecSwapper.ps1` publishes the tray (self-contained by default) and assembles `CodecLab` beside it, then writes a zip:
+Run this command from the repository root to build the PC backend and the stock 7.2 AV1 package, verify it, and produce the self-contained desktop application and ZIP.
 
 ```powershell
-.\Package-CodecSwapper.ps1 -CodecLabSource <folder with runtime\ (isolated Python), Assets\ and Backend\> -OutputDirectory artifacts\CodecSwapper
+.\Package-CodecSwapper.ps1 -BuildBackend -Verify
 ```
 
-`Backend\` holds `SteamFrameH264Hook.dll` and `hook_control.exe`; pass `-BuildBackend` to compile them from `Native\H264Hook` instead. Exit any running tray (and end any leftover supervisor) before packaging over the same folder.
+The first build prepares the Python runtime automatically if the default runtime directory is absent. To use a prepared runtime, pass `-CodecLabSource` with the path to a folder containing `runtime\python.exe`. The script prints the output path. Keep the Native and CodecLab folders beside the executable. See [first launch and upgrades](stream-profiles.md#first-launch-and-upgrades).
 
 ## Source map
 
 | Path | Contents |
 | --- | --- |
-| `CodecSwapper` | Tray app, setup wizard, stats window, run log |
+| `CodecSwapper` | Desktop app, setup wizard, stats window, run log |
 | `Core` | Shared UI-free code (see the project layout in the root README) |
 | `Native` | C++ NVENC encoder probe, quality-map logic and tests; see [its README](../Native/README.md) |
 | `Native\H264Hook` | The H.264 hook DLL, its controller and tests; see [its README](../Native/H264Hook/README.md) |

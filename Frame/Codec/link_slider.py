@@ -133,7 +133,7 @@ def _read(path):
 
 
 def _stopped():
-    # The tray checks before launch. Recheck at the actual file replacement.
+    # The app checks before launch. Recheck at the actual file replacement.
     if sys.platform != 'win32':
         raise RuntimeError('This operation requires Windows.')
     tool = Path(os.environ['SystemRoot']) / 'System32/tasklist.exe'
@@ -190,6 +190,34 @@ def check(root):
     return 'Verified 350 to 500 Mbps and back in memory. No SteamVR file was modified.' + info
 
 
+def _backup_path(schema, original):
+    return schema.with_name(schema.name + '.codecswapper-' + hashlib.sha256(original).hexdigest() + '.bak')
+
+
+def status(root):
+    """Read-only desktop status. Never offer restore without the matching original."""
+    schema = _schema_path(root)
+    current = _read(schema)
+    expanded = plan(current)
+    original = plan(expanded, restore=True)
+    if plan(original) != expanded or current not in (expanded, original):
+        raise ValueError('Slider round trip failed.')
+    backup = _backup_path(schema, original)
+    exists = backup.exists()
+    if exists and _read(backup) != original:
+        raise ValueError('Slider backup mismatch. No slider change made.')
+    installed = current == expanded
+    if installed:
+        detail = '500 Mbps binding present. ' + ('Original backup verified.' if exists else
+                  'No matching backup. Restore is unavailable.')
+        if b'"wildcard"' in current:
+            detail += ' Check the visible slider in SteamVR.'
+    else:
+        detail = ('Steam Link uses a dynamic settings page.' if b'"wildcard"' in current else
+                  'Steam Link specifies a 350 Mbps slider.') + ' A 500 Mbps control is available.'
+    return {'install': not installed, 'restore': installed and exists, 'message': detail}
+
+
 def change(root, restore, stopped=_stopped):
     stopped()
     schema = _schema_path(root)
@@ -201,7 +229,7 @@ def change(root, restore, stopped=_stopped):
                     'The 500 Mbps binding is already present. Check the visible slider in SteamVR.')
         return 'The Steam Link slider already has the requested range.'
     original = after if restore else before
-    backup = schema.with_name(schema.name + '.codecswapper-' + hashlib.sha256(original).hexdigest() + '.bak')
+    backup = _backup_path(schema, original)
     if not restore and not backup.exists():
         _write_new(backup, original)
     if not backup.exists() or _read(backup) != original:
@@ -227,10 +255,15 @@ def change(root, restore, stopped=_stopped):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 or sys.argv[1] not in ('check', 'install', 'restore'):
-        sys.exit('Expected check, install or restore and the SteamVR directory.')
+    if len(sys.argv) != 3 or sys.argv[1] not in ('check', 'status', 'install', 'restore'):
+        sys.exit('Expected check, status, install or restore and the SteamVR directory.')
     try:
-        print(check(sys.argv[2]) if sys.argv[1] == 'check' else change(sys.argv[2], sys.argv[1] == 'restore'))
+        if sys.argv[1] == 'status':
+            print(json.dumps(status(sys.argv[2])))
+        elif sys.argv[1] == 'check':
+            print(check(sys.argv[2]))
+        else:
+            print(change(sys.argv[2], sys.argv[1] == 'restore'))
     except FileNotFoundError:
         sys.exit('Steam Link settings schema not found. Check the SteamVR installation.')
     except PermissionError:

@@ -2,20 +2,28 @@
 
 ## Build the current branch
 
-Close Codec Swapper and SteamVR. Use a checkout of `feature/av1-stock-7.2-probe` with .NET 9, CMake and the Visual Studio x64 C++ build tools. Run these commands in PowerShell from the repository root. The runtime preparation step runs only if the packaged Python runtime is missing.
+Close Codec Swapper and SteamVR. Use a checkout of `feature/av1-stock-7.2-probe` with .NET 9, CMake and the Visual Studio x64 C++ build tools. Run these commands in PowerShell from the repository root. On a clean checkout the build prepares the isolated Python runtime from python.org and verifies the pinned checksum. A complete -CodecLabSource can be used for an offline runtime.
 
 ~~~powershell
-if (!(Test-Path .\artifacts\CodecLab\runtime\python.exe)) {
-    .\Tools\Prepare-CodecLab.ps1
-}
 .\Package-CodecSwapper.ps1 -BuildBackend -Verify
 ~~~
+
+If the default runtime directory exists but is incomplete, inspect it before running `.\Tools\Prepare-CodecLab.ps1` to replace it. The build itself leaves existing runtime folders and custom sources alone.
 
 The verification switch runs four .NET suites and CPU-only native tests. It also checks that the bundled Python runtime loads the slider helper. If the local OpenVR paths identify a Steam Link schema, the helper checks it in memory. The build does not install driver changes or start a headset session.
 
 To exercise the optional driver round trip, set the environment variable SLVR_PATCHER_LOCAL_FIXTURE to the full path of a supported unmodified driver_vrlink.dll before running the tests. The test uses a temporary copy and compares the restored bytes after each install.
 
 Use the fresh output directory printed by the script. The normal first slot is **artifacts\CodecSwapper**. Do not copy only the executable onto an older package. The AV1 client, supervisor, native encoder and settings protocol must agree. Use the PowerShell switch `-IncludeStock72AV1:$false` to omit AV1. The integrated controls require the stock 7.2 package. Explicit legacy builds retain the separate fixed 8-bit trial in the desktop Frame menu.
+
+## First launch and upgrades
+
+Open **Setup and driver patches** in the desktop window. The connection wizard opens automatically on a manual launch with missing pairing or local prerequisites. Choose **Set up or check Frame** to run it again. **Refresh status** checks installed files and saved configuration without contacting the headset.
+
+1. Enable Developer Mode and set a user password on the Frame. Connect the dongle or Wi-Fi, wake the headset and verify the address. The wizard shows the address that actually responded if it fell back to the dongle.
+2. Review the host key and follow the login prompts. After successful pairing, **Continue to drivers** returns to the setup tab. Saved pairing alone does not establish current reachability.
+3. Close SteamVR. Choose **Install or update** under the Codec Swapper driver for H.264 and HEVC encoder controls. The optional Steam Link patches have their own status, install and restore controls. **Driver details** shows why an override is unavailable. The slider check reads the schema without modifying it.
+4. Choose **Go to stream settings**. Returning to setup preserves pending profile edits. If an AV1 session or unresolved recovery blocks driver changes, resolve it before trying to install or restore drivers.
 
 ## Desktop and VR dashboard
 
@@ -60,7 +68,7 @@ The installer checks the selected SteamVR installation's drivers/vrlink/resource
 
 ## Hardware checks before release
 
-1. Start with HEVC. Confirm the retired settings page is gone after updating, Steam Link is unchanged, and no system tray icon is created. Verify the dashboard works with the wrist HUD hidden. Change an encoder option in the dashboard and discard it in the desktop; repeat in reverse. Minimize and reopen the desktop. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
+1. Check first launch with a fresh installation and then with existing pairing. Confirm driver status and restore availability, including when SteamVR is running. Start with HEVC. Confirm the retired settings page is gone after updating, Steam Link is unchanged, and no system tray icon is created. Verify the dashboard works with the wrist HUD hidden. Change an encoder option in the dashboard and discard it in the desktop; repeat in reverse. Minimize and reopen the desktop. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
 2. With SteamVR closed, install the higher ceiling and verify the indicated limit. Test Auto on HEVC with a busy scene. Track actual encoder output, packet loss, frame holds and latency separately. A rate above 500 Mbps is possible only if Steam Link requests it and the full path can sustain it.
 3. Connect the dedicated dongle and Wi-Fi access point. Choose **Allow** and complete any restart. Check actual traffic or Steam Link diagnostics for each adapter. The displayed preference alone cannot prove simultaneous use. Compare one link at a time under the same scene load.
 4. Verify H.264 switching and width restoration. Change an encoder setting and cancel the restart. Confirm the running stream is unaffected. Repeat and confirm the restart.

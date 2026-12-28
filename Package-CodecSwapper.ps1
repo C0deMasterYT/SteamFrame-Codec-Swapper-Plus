@@ -30,6 +30,19 @@ try {
             throw 'The stock 7.2 module fingerprint is not pinned yet. Do not enable the trial until the exact tested module is recorded.'
         }
     }
+    $source = [IO.Path]::GetFullPath($CodecLabSource)
+    $runtime = Join-Path $source 'runtime'
+    if ($BuildBackend -and !$PSBoundParameters.ContainsKey('CodecLabSource') -and !(Test-Path -LiteralPath $runtime)) {
+        # On a clean checkout, prepare the pinned embeddable Python before testing and publishing.
+        # Never replace a partial runtime or modify an explicitly supplied source directory.
+        $prepare = Join-Path $PSScriptRoot 'Tools\Prepare-CodecLab.ps1'
+        if (!(Test-Path -LiteralPath $prepare -PathType Leaf)) { throw "Incomplete checkout. Missing $prepare." }
+        Write-Host 'Preparing the isolated Python runtime from python.org and verifying its checksum...'
+        & $prepare -OutputDirectory $source
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $runtime 'python.exe') -PathType Leaf)) {
+        throw "Missing runtime\python.exe in $source. Run .\Tools\Prepare-CodecLab.ps1 to prepare the default runtime or supply a complete -CodecLabSource."
+    }
     if ($Verify) {
         foreach ($project in @('CodecSwapperTests', 'PatcherTests', 'CoreTests', 'StreamingHealthTests')) {
             & dotnet test (Join-Path $PSScriptRoot "Tests\$project") --nologo
@@ -49,11 +62,7 @@ try {
         }
         if (-not $out) { throw 'Nine builds are running; exit one of them first.' }
     }
-    $source = [IO.Path]::GetFullPath($CodecLabSource)
-    foreach ($required in @('runtime\python.exe')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $source $required))) { throw "CodecLab source is missing $required ($source). Run Tools\Prepare-CodecLab.ps1 or point -CodecLabSource at a CodecLab folder." }
-    }
-    if (Test-InUse $out) { throw 'That CodecSwapper is running; exit it (right-click the icon, Exit) or leave -OutputDirectory out so a free folder is chosen.' }
+    if (Test-InUse $out) { throw 'That CodecSwapper is running; exit it (App > Exit) or leave -OutputDirectory out so a free folder is chosen.' }
 
     $probe = Join-Path $PSScriptRoot 'Native\build\SteamFrameEncoderProbe.dll'
     if (-not ((Test-Path -LiteralPath $probe) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Native\build\SteamFrameBenchmark.exe')))) { & (Join-Path $PSScriptRoot 'Native\build.ps1') -SkipTests }

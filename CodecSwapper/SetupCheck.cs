@@ -12,6 +12,7 @@ public enum StepState { Ok, NeedsAction, Failed, Skipped }
 public sealed record SetupStep(string Id, string Title, StepState State, string Detail)
 {
     public bool IsOk => State == StepState.Ok;
+    public bool RetryPassword { get; init; }
 }
 
 /// <summary>One key the Frame's SSH server presented, in the form pinned to the known-hosts file.</summary>
@@ -125,6 +126,13 @@ public sealed partial class SetupCheck
     private string Ssh => Path.Combine(_environment.OpenSshDirectory, "ssh.exe");
     private string KeyScan => Path.Combine(_environment.OpenSshDirectory, "ssh-keyscan.exe");
 
+    private bool HasSsh => File.Exists(Ssh) && File.Exists(KeyScan);
+    private bool HasSteamVr => File.Exists(Path.Combine(_environment.Steam.SteamRoot, "steam.exe")) &&
+        File.Exists(Path.Combine(_environment.Steam.SteamVrRoot, "bin", "win64", "vrserver.exe"));
+    private bool HasRuntime => File.Exists(Path.Combine(_environment.CodecLabDirectory, "runtime", "python.exe")) &&
+        File.Exists(Path.Combine(_environment.CodecLabDirectory, "session_supervisor.py"));
+    public bool HasLocalPrerequisites => HasSsh && HasSteamVr && HasRuntime;
+
     /// <summary>The check that needs no network: everything the supervisor needs is saved and the password is stored.</summary>
     public bool IsConfigured()
     {
@@ -142,15 +150,15 @@ public sealed partial class SetupCheck
         var pending = new List<HostKeyLine>();
         var changed = false;
 
-        var openSsh = new[] { "ssh.exe", "ssh-keyscan.exe" }.All(name => File.Exists(Path.Combine(_environment.OpenSshDirectory, name)));
+        var openSsh = HasSsh;
         steps.Add(openSsh ? Ok("openssh", "Windows OpenSSH client", "Found.")
             : Fail("openssh", "Windows OpenSSH client", "Not installed. Open Windows Settings → System → Optional features → Add a feature, install “OpenSSH Client”, then check again."));
 
-        var steamOk = File.Exists(Path.Combine(_environment.Steam.SteamRoot, "steam.exe")) && File.Exists(Path.Combine(_environment.Steam.SteamVrRoot, "bin", "win64", "vrserver.exe"));
+        var steamOk = HasSteamVr;
         steps.Add(steamOk ? Ok("steam", "Steam and SteamVR", "Found.")
             : Fail("steam", "Steam and SteamVR", "Steam or SteamVR was not found. Install both (SteamVR from the Steam library) and run SteamVR once."));
 
-        var runtimeOk = File.Exists(Path.Combine(_environment.CodecLabDirectory, "runtime", "python.exe")) && File.Exists(Path.Combine(_environment.CodecLabDirectory, "session_supervisor.py"));
+        var runtimeOk = HasRuntime;
         steps.Add(runtimeOk ? Ok("runtime", "Codec runtime", "Found.")
             : Fail("runtime", "Codec runtime", "The CodecLab folder next to this app is missing or incomplete. Extract the whole download, not just the exe."));
 
@@ -174,7 +182,7 @@ public sealed partial class SetupCheck
         if (key is null && openSsh && _environment.TrayKeyPath is { } created && await GenerateKeyAsync(created, cancellationToken)) { key = created; changed = true; _preferences.SshKey = created; }
         if (key is not null) trayKey = IsTrayKey(key);
         steps.Add(key is not null ? Ok("key", "SSH key", trayKey ? key + " (created by this app)" : key)
-            : openSsh ? Fail("key", "SSH key", "A new key could not be created. Check that Windows OpenSSH (ssh-keygen) works, or choose an existing key file.")
+            : openSsh ? new SetupStep("key", "SSH key", StepState.NeedsAction, "A new key could not be created. Check that Windows OpenSSH (ssh-keygen) works, or choose an existing key file.")
             : Skipped("key", "SSH key"));
 
         // Pin the host key.
@@ -253,15 +261,17 @@ public sealed partial class SetupCheck
                     if (!string.IsNullOrEmpty(typedPassword)) _vault.Save(typedPassword);
                     steps.Add(Ok("password", "Frame password", "Accepted."));
                 }
-                else steps.Add(Fail("password", "Frame password", Regex.IsMatch(sudo.Error, "try again|incorrect password|no password", RegexOptions.IgnoreCase)
-                    ? "The Frame rejected that password. Check it under Frame settings → Developer → Set User Password."
-                    : "The Frame did not accept administrator rights: " + FirstLine(sudo.Error)));
+                else if (Regex.IsMatch(sudo.Error, "try again|incorrect password|no password", RegexOptions.IgnoreCase))
+                    steps.Add(RejectedPassword("password", "Frame password"));
+                else steps.Add(Fail("password", "Frame password", "The Frame did not accept administrator rights: " + FirstLine(sudo.Error)));
                 password = null;
             }
         }
 
         steps.Add(await PatchStepAsync());
-        try { await _save(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        try { await _save(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { steps.Add(Fail("save", "Save connection", "Could not save the connection settings. " + error.Message)); }
         return new(steps, pending);
     }
 
@@ -390,9 +400,9 @@ public sealed partial class SetupCheck
         };
         var result = await _runner.RunAsync(Ssh, arguments, null, TimeSpan.FromSeconds(30), cancellationToken, environment);
         if (result.ExitCode == 0) return null;
-        return Fail("login", "Login to the Frame", result.Error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
-            ? "The Frame rejected that password. Check it under Frame settings → Developer → Set User Password."
-            : "The key could not be authorized: " + FirstLine(result.Error));
+        return result.Error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
+            ? RejectedPassword("login", "Login to the Frame")
+            : Fail("login", "Login to the Frame", "The key could not be authorized: " + FirstLine(result.Error));
     }
 
     [GeneratedRegex(@"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?$")]
@@ -417,9 +427,9 @@ public sealed partial class SetupCheck
         {
             var status = await _patch.InspectAsync();
             var note = !status.IsSupported || status.BackupState == BitrateBackupState.Mismatch
-                ? " Open Steam Link driver limits → Driver details in the tray. This optional check does not block codec setup."
+                ? " Open Setup and driver patches → Driver details. This optional check does not block codec setup."
                 : status.IsPatched ? " The codec and network may limit the actual rate."
-                : " Close SteamVR to install an override from the tray.";
+                : " Close SteamVR to install an override under Setup and driver patches.";
             return Ok(PatchStep, "Bitrate limit patch (optional)", status.LimitStatus + "." + note);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return Ok(PatchStep, "Bitrate limit patch (optional)", "Could not check: " + error.Message); }
@@ -431,6 +441,9 @@ public sealed partial class SetupCheck
         return line.Length > 160 ? line[..160] + "…" : line;
     }
 
+    private static SetupStep RejectedPassword(string id, string title) =>
+        new(id, title, StepState.Failed, "The Frame rejected that password. Check it under Frame settings → Developer → Set User Password.")
+        { RetryPassword = true };
     private static SetupStep Ok(string id, string title, string detail) => new(id, title, StepState.Ok, detail);
     private static SetupStep Fail(string id, string title, string detail) => new(id, title, StepState.Failed, detail);
     private static SetupStep Skipped(string id, string title) => new(id, title, StepState.Skipped, "Waiting for the step above.");

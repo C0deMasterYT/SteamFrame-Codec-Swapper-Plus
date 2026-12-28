@@ -71,6 +71,38 @@ class SteamLinkSliderTests(unittest.TestCase):
             self.apply(True)
         self.assertEqual(self.file.read_bytes(), other)
 
+    def test_setup_status_is_read_only_and_tracks_both_layouts(self):
+        for raw in (EXAMPLE, DYNAMIC):
+            self.file.write_bytes(raw)
+            before = list(self.file.parent.iterdir())
+            with patch('link_slider.os.replace') as replace:
+                current = slider.status(self.root)
+                replace.assert_not_called()
+            self.assertTrue(current['install'])
+            self.assertFalse(current['restore'])
+            self.assertEqual(list(self.file.parent.iterdir()), before)
+            self.assertEqual(self.file.read_bytes(), raw)
+            self.apply()
+            current = slider.status(self.root)
+            self.assertFalse(current['install'])
+            self.assertTrue(current['restore'])
+            self.apply(True)
+            self.assertTrue(slider.status(self.root)['install'])
+            self.assertEqual(self.file.read_bytes(), raw)
+
+    def test_setup_status_never_offers_restore_without_the_exact_backup(self):
+        self.file.write_bytes(CHANGED)
+        current = slider.status(self.root)
+        self.assertFalse(current['install'] or current['restore'])
+        self.file.write_bytes(EXAMPLE)
+        self.apply()
+        backup, = self.file.parent.glob('*.bak')
+        backup.write_bytes(b'unrelated')
+        with self.assertRaisesRegex(ValueError, 'backup mismatch'):
+            slider.status(self.root)
+        self.assertEqual(self.file.read_bytes(), CHANGED)
+        self.assertEqual(backup.read_bytes(), b'unrelated')
+
     def test_build_preflight_only_reads_the_schema(self):
         with patch('link_slider.os.replace') as replace:
             self.assertIn('in memory', slider.check(self.root))

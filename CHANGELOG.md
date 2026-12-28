@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Use the desktop **Setup and driver patches** tab to verify Frame pairing, install the Codec Swapper SteamVR driver, and review optional Steam Link bitrate and slider changes. The setup wizard now distinguishes a successful login from driver readiness. The desktop and VR dashboard share pending stream changes. The tray and separate SteamVR Settings page have been retired.
+- Stock 7.2 packages include AV1 profiles with 8-bit or 10-bit output at 90 Hz, a 480 Mbps encoder ceiling, per-codec bandwidth and multi-link settings, and restart prompts. Use the full matching package and update the registered driver with SteamVR closed.
+- A clean source build with `-BuildBackend` now prepares the checksum-verified Python runtime automatically. Custom runtime sources and existing runtime folders are left alone.
+
 ## 1.0.0 — SteamFrame Codec Swapper
 
 First release of the fork: a tray app that streams H.264 up to 500 Mbps to the Steam Frame, switches live between H.264 and the stock HEVC stream, sets rate control, NVENC preset, VBV buffer and multipass for both codecs, shows the stream in a monitor window (including encode time) and on an in-VR HUD with a settings page. The Frame's client patch is found automatically, so Frame updates that keep the client layout need no new release. The entries below this one are the upstream project's history.

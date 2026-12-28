@@ -54,7 +54,6 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _driverMenu = new("SteamVR driver");
     private readonly SteamVrDriver _driver;
     private readonly SetupCheck _setup;
-    private SetupForm? _setupForm;
     private bool _busy, _exiting;
 
     public TrayApp(bool autostart)
@@ -101,7 +100,7 @@ public sealed partial class TrayApp : ApplicationContext
         _profileWindow!.Show();
         if (autostart) _profileWindow.WindowState = FormWindowState.Minimized;
         if (driverBehind)
-            Balloon("SteamVR driver is out of date", "SteamVR is running with an older codec driver than this tray. Close SteamVR, then use Drivers > SteamVR driver > Install, or codec changes may fail.", ToolTipIcon.Warning);
+            Balloon("SteamVR driver is out of date", "SteamVR is running with an older codec driver than this app. Close SteamVR, then use Drivers > SteamVR driver > Install, or codec changes may fail.", ToolTipIcon.Warning);
         _ = StartAsync(autostart);
     }
 
@@ -119,7 +118,16 @@ public sealed partial class TrayApp : ApplicationContext
         if (av1.Live || av1.Orphaned || av1.Stale) { RefreshAv1Menu(); return; }
         try { await _controller.StartAsync(); }
         catch (Exception error) { Balloon("SteamFrame Codec Swapper", error.Message, ToolTipIcon.Error); }
-        if (!autostart && !_setup.IsConfigured()) ShowSetup();
+        if (_exiting || _profileWindow is not { IsDisposed: false } window) return;
+        if (!_setup.IsConfigured() || !_setup.HasLocalPrerequisites)
+        {
+            window.ShowSetupPage();
+            if (!autostart && !SetupBusy && !SessionBlocked)
+                window.BeginInvoke(new Action(async () =>
+                {
+                    if (!_exiting && !SetupBusy && _setupPage.Visible && !SessionBlocked) await RunPairingAsync();
+                }));
+        }
     }
 
     private MenuStrip BuildMenu()
@@ -149,6 +157,7 @@ public sealed partial class TrayApp : ApplicationContext
         _forgetPassword.Click += async (_, _) => await RunAsync(() =>
         {
             _controller.ForgetPassword();
+            _lastConnectionCheck = "";
             return Task.CompletedTask;
         });
         _password.DropDownItems.AddRange([_setPassword, _forgetPassword]);
@@ -160,15 +169,24 @@ public sealed partial class TrayApp : ApplicationContext
             new ToolStripSeparator(), _installSlider, _restoreSlider]);
         _patchMenu.DropDownOpening += async (_, _) =>
         {
-            _installSlider.Enabled = _restoreSlider.Enabled = !_busy && !OpenVrSettings.IsRunning && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale;
-            _installSlider.ToolTipText = _restoreSlider.ToolTipText = OpenVrSettings.IsRunning
-                ? "Close SteamVR to change the built-in controls." : "The driver ceiling is managed separately.";
+            _installSlider.Enabled = _restoreSlider.Enabled = false;
             await RefreshPatchMenuAsync();
+            try
+            {
+                var slider = await ReadSliderStatusAsync();
+                var editable = !SetupBusy && !SessionBlocked && !OpenVrSettings.IsRunning;
+                _installSlider.Enabled = editable && slider.Install;
+                _restoreSlider.Enabled = editable && slider.Restore;
+                _installSlider.ToolTipText = _restoreSlider.ToolTipText = OpenVrSettings.IsRunning
+                    ? "Close SteamVR to change the built-in controls." : slider.Message;
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            { _installSlider.ToolTipText = _restoreSlider.ToolTipText = error.Message; }
         };
         BuildDriverMenu();
         var hudMenu = BuildHudMenu();
         var setup = new ToolStripMenuItem("Frame connection…");
-        setup.Click += (_, _) => ShowSetup();
+        setup.Click += async (_, _) => await RunPairingAsync();
         var openLogs = new ToolStripMenuItem("Open logs folder");
         openLogs.Click += (_, _) => { try { Directory.CreateDirectory(AppData.LogsDirectory); Process.Start(new ProcessStartInfo(AppData.LogsDirectory) { UseShellExecute = true }); } catch (Exception) { } };
         var folder = new ToolStripMenuItem("Open supervisor files");
@@ -213,7 +231,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     private void CreateMainWindow()
     {
-        _profileWindow = new ProfileWindow(ProfileView, ProfileAction, BuildMenu(), () => _exiting ? "Restoring codec settings before closing…" : string.Join("  |  ", new[] { _streamStatus, _desktopNotice }.Where(x => x.Length > 0)));
+        _profileWindow = new ProfileWindow(ProfileView, ProfileAction, BuildMenu(), BuildSetupPage(), () => _exiting ? "Restoring codec settings before closing…" : string.Join("  |  ", new[] { _streamStatus, _desktopNotice }.Where(x => x.Length > 0)));
         _profileWindow.FormClosing += async (_, e) =>
         {
             if (e.CloseReason == CloseReason.WindowsShutDown) { try { _controller.RequestCloseNoWait(); } catch (Exception) { } _av1Trial.RequestCloseNoWait(); return; }
@@ -234,17 +252,12 @@ public sealed partial class TrayApp : ApplicationContext
         {
             var current = _driver.Inspect();
             state.Text = current switch { SteamVrDriverState.Installed => "Installed: loads with SteamVR", SteamVrDriverState.Outdated => "Installed, but not this app's version", _ => "Not installed" };
-            install.Enabled = !_busy && !OpenVrSettings.IsRunning && _driver.PackageAvailable && current != SteamVrDriverState.Installed;
-            remove.Enabled = !_busy && !OpenVrSettings.IsRunning && current != SteamVrDriverState.NotInstalled;
+            var actions = DriverActions.For(current, _driver.PackageAvailable, null, OpenVrSettings.IsRunning, SessionBlocked, SetupBusy);
+            install.Enabled = actions.Install;
+            remove.Enabled = actions.Remove;
         }
-        async Task Do(Action action)
-        {
-            try { EnsureNoAv1Trial(); if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR before changing the driver."); await Task.Run(action); }
-            catch (Exception error) when (error is not OperationCanceledException) { Balloon("SteamVR driver", error.Message, ToolTipIcon.Warning); }
-            Refresh();
-        }
-        install.Click += async (_, _) => await RunAsync(() => Do(_driver.Install));
-        remove.Click += async (_, _) => await RunAsync(() => Do(_driver.Remove));
+        install.Click += async (_, _) => await RunDriverChangeAsync(true);
+        remove.Click += async (_, _) => await RunDriverChangeAsync(false);
         _driverMenu.DropDownOpening += (_, _) => Refresh();
         _driverMenu.DropDownItems.AddRange([state, new ToolStripSeparator(), install, remove]);
     }
@@ -343,6 +356,7 @@ public sealed partial class TrayApp : ApplicationContext
         _driverMenu.Enabled = !conflict && !_busy;
         _patchMenu.Enabled = true;
         _benchmarkItem.Enabled = !conflict && !_busy && !CurrentProfile.Automatic;
+        UpdateSetupButtons();
         _streamStatus = conflict ? (status.Live ? $"AV1 • {status.State} • {status.TargetMbps} Mbps max" : "AV1 recovery needs inspection") : _controller.Current.Message;
     }
 
@@ -393,9 +407,11 @@ public sealed partial class TrayApp : ApplicationContext
 
     private void ShowSetup()
     {
-        if (_setupForm is { IsDisposed: false }) { _setupForm.Activate(); return; }
-        _setupForm = new SetupForm(_setup, _preferences);
-        _setupForm.Show();
+        ShowProfiles();
+        _profileWindow?.ShowSetupPage();
+        using var dialog = new SetupForm(_setup, _preferences);
+        dialog.ShowDialog(_profileWindow);
+        _lastConnectionCheck = dialog.LastResult;
     }
 
     private async Task ArmAsync()
@@ -509,19 +525,23 @@ public sealed partial class TrayApp : ApplicationContext
         var text = PromptDialog.Ask("Frame password", "Enter the Frame user password to store in Windows Credential Manager.", true);
         if (string.IsNullOrEmpty(text)) return;
         _controller.SavePassword(text);
+        _lastConnectionCheck = "";
     }
 
-    private async Task<string> RunLinkSliderAsync(bool restore)
+    private async Task<string> RunLinkSliderAsync(bool? restore)
     {
-        EnsureNoAv1Trial();
-        if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR first.");
+        if (restore.HasValue)
+        {
+            EnsureNoAv1Trial();
+            if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR first.");
+        }
         string lab = Path.Combine(AppContext.BaseDirectory, "CodecLab");
         string python = Path.Combine(lab, "runtime", "python.exe");
         string helper = Path.Combine(lab, "link_slider.py");
         if (!File.Exists(python) || !File.Exists(helper))
             throw new InvalidOperationException("Missing the Steam Link slider helper. Rebuild the full Codec Swapper package.");
         var result = await new ProcessRunner().RunAsync(python,
-            ["-I", "-B", helper, restore ? "restore" : "install", _paths.SteamVrRoot], null,
+            ["-I", "-B", helper, restore switch { null => "status", true => "restore", false => "install" }, _paths.SteamVrRoot], null,
             TimeSpan.FromSeconds(30), CancellationToken.None);
         if (result.ExitCode != 0)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Error)
@@ -597,12 +617,12 @@ public sealed partial class TrayApp : ApplicationContext
         {
             var state = await _patch.InspectAsync();
             _driverLimit = state.InstalledCapMbps;
-            bool editable = !_busy && !_exiting && !state.VrServerRunning && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale;
-            _highCap.Enabled = editable && (state.CanApply || (state.CanRestore && state.InstalledCapMbps == 500));
+            var actions = DriverActions.For(null, false, state, OpenVrSettings.IsRunning, SessionBlocked, SetupBusy);
+            _highCap.Enabled = actions.Apply1000;
             _patchState.Text = state.LimitStatus;
             _driverDetails.ToolTipText = state.VerificationError.Length > 0 ? state.VerificationError : state.Message;
-            _installPatch.Enabled = editable && state.CanApply;
-            _removePatch.Enabled = editable && state.CanRestore;
+            _installPatch.Enabled = actions.Apply500;
+            _removePatch.Enabled = actions.Restore;
             _installPatch.ToolTipText = _removePatch.ToolTipText = state.VrServerRunning ? "Close SteamVR first." : "";
         }
         catch (Exception error) { _patchState.Text = "Could not check: " + error.Message; _installPatch.Enabled = _removePatch.Enabled = _highCap.Enabled = false; }
@@ -615,13 +635,20 @@ public sealed partial class TrayApp : ApplicationContext
             EnsureNoAv1Trial();
             var state = await _patch.InspectAsync();
             if (state.VrServerRunning) throw new InvalidOperationException("Close SteamVR first.");
+            if (install ? !state.CanApply : !state.CanRestore) throw new InvalidOperationException(state.Message);
+            var prompt = install ? "Install the 500 Mbps Steam Link ceiling? A backup of the original driver will be retained."
+                : "Restore the verified original Steam Link driver? This leaves the slider setting unchanged.";
+            if (MessageBox.Show(_profileWindow, prompt, "Steam Link driver", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            EnsureNoAv1Trial();
+            if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR first.");
             var done = install ? await _patch.ApplyAsync() : await _patch.RestoreAsync();
             _driverLimit = done.InstalledCapMbps;
-            if (done.IsPatched != install || (install && done.CapsOnly)) Balloon("Bitrate limit patch", done.Message, ToolTipIcon.Warning);
+            Balloon("Bitrate limit patch", done.Message, done.IsPatched != install || (install && done.CapsOnly) ? ToolTipIcon.Warning : ToolTipIcon.Info);
         }
         catch (UnauthorizedAccessException)
         {
-            throw new InvalidOperationException("Windows denied access to SteamVR's driver folder. Use \"Restart as administrator\" in this menu, then try again.");
+            throw new InvalidOperationException("Windows denied access to SteamVR's driver folder. Use App > Restart as administrator, then try again.");
         }
     }
 
@@ -674,6 +701,7 @@ public sealed partial class TrayApp : ApplicationContext
     {
         if (_busy || _exiting) { Balloon("SteamFrame Codec Swapper", "Another action is still running.", ToolTipIcon.Warning); return; }
         await ExecuteAsync(action);
+        if (_setupPage.Visible && !_exiting) await RefreshSetupPageAsync();
     }
 
     // A slider or setting changed while an action runs is not an error: the newest choice waits (a newer one replaces it) and is applied when the running action ends.
@@ -689,6 +717,7 @@ public sealed partial class TrayApp : ApplicationContext
     private async Task ExecuteAsync(Func<Task> action)
     {
         _busy = true;
+        UpdateSetupButtons();
         try { await action(); }
         catch (OperationCanceledException) { }
         catch (Exception error) { Balloon("SteamFrame Codec Swapper", error.Message, ToolTipIcon.Error); }

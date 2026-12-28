@@ -71,6 +71,8 @@ public sealed partial class TrayApp
             "Actual rates depend on the encoder and link. An existing 500 Mbps override will be restored first. " +
             "The original driver backup is retained.", "Steam Link driver limits", MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        EnsureNoAv1Trial();
+        if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR before installing the override.");
         if (state.IsPatched) await _patch.RestoreAsync();
         var result = await new BitratePatcher().ApplyAutoAsync(_paths.Driver);
         _driverLimit = result.InstalledCapMbps;
@@ -122,6 +124,7 @@ public sealed partial class TrayApp
     {
         if (codec is { } selection) Edit(selection, draft ?? _preferences.Profile(selection));
         if (_profileWindow is null || _profileWindow.IsDisposed) return;
+        if (codec.HasValue) _profileWindow.ShowStreamPage();
         _profileWindow.Show();
         if (_profileWindow.WindowState == FormWindowState.Minimized) _profileWindow.WindowState = FormWindowState.Normal;
         _profileWindow.Activate();
@@ -264,6 +267,12 @@ public sealed partial class TrayApp
         if (_controller.Current.State is TrayState.Arming or TrayState.Disarming || _reading)
             throw new InvalidOperationException("The codec service is updating. Try again in a moment.");
         if (!next.Valid || view.Active != ActiveCodec) throw new InvalidOperationException("The selected stream changed. Review the settings.");
+        if (!before.Live && (selected is StreamCodec.Av1 or StreamCodec.H264) && (!_setup.IsConfigured() || !_setup.HasLocalPrerequisites))
+        {
+            _profileNotice = "Complete Frame setup on the PC, then review your pending changes.";
+            ShowSetup();
+            return;
+        }
         _profileNotice = "Applying settings…";
         _latest = null;
         try

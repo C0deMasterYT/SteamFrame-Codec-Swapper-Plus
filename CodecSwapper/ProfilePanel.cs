@@ -218,7 +218,11 @@ public static class ProfilePanel
 internal sealed class ProfileWindow : Form
 {
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
-    public ProfileWindow(Func<ProfileView> read, Action<string, int> send, MenuStrip menu, Func<string> notice)
+    private readonly TabControl _pages = new() { Dock = DockStyle.Fill };
+    public void ShowSetupPage() => _pages.SelectedIndex = 1;
+    public void ShowStreamPage() => _pages.SelectedIndex = 0;
+
+    public ProfileWindow(Func<ProfileView> read, Action<string, int> send, MenuStrip menu, TabPage setup, Func<string> notice)
     {
         Text = "Codec Swapper";
         DoubleBuffered = true;
@@ -232,7 +236,11 @@ internal sealed class ProfileWindow : Form
         var status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
         footer.Items.Add(status);
         menu.Dock = DockStyle.Top;
-        Controls.Add(surface);
+        var stream = new TabPage("Stream settings") { BackColor = surface.BackColor };
+        stream.Controls.Add(surface);
+        _pages.TabPages.Add(stream);
+        _pages.TabPages.Add(setup);
+        Controls.Add(_pages);
         Controls.Add(footer);
         Controls.Add(menu);
         MainMenuStrip = menu;
@@ -289,7 +297,7 @@ internal sealed class ProfileWindow : Form
         };
         _timer.Tick += (_, _) =>
         {
-            if (last != read()) surface.Invalidate();
+            if (surface.Visible && last != read()) surface.Invalidate();
             var message = notice();
             if (status.Text != message) { status.Text = message; status.ToolTipText = message; }
         };

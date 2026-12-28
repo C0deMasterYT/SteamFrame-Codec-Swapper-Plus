@@ -1,13 +1,7 @@
-# SteamFrame Codec Swapper tray app
+# SteamFrame Codec Swapper desktop app
 
-The regular tray app provides live H.264 / Default (HEVC) switching, bitrate control up to 500 Mbps, encoder options, stream monitoring and an in-VR HUD.
+Open **Setup and driver patches** to pair a Frame, check the Codec Swapper SteamVR driver, and manage optional Steam Link bitrate and slider changes. Use **Stream settings** or the Codec Swapper dashboard tab for HEVC, H.264 and stock 7.2 AV1 profiles. Minimize the window to keep the app running.
 
-The separate AV1 and Main10 development backend is in [`Native/AV1Lab`](../Native/AV1Lab/README.md). It uses NVENC SDK 12.1 and is intentionally not loaded into the production SDK 11.1 H.264/HEVC helper. AV1 Main10 is available for direct PC-side NVENC tests, including P010 input, but a live AV1 Main10 Steam Frame path is not yet verified and AV1 is not a regular tray-menu option.
+From the repository root on Windows, run `.\Package-CodecSwapper.ps1 -BuildBackend -Verify` to build the entire package. A clean checkout prepares its own pinned Python runtime. Start the executable from the output folder printed by the script and keep its CodecLab and Native folders alongside it.
 
-Full documentation — setup, the menu, the HUD, build and package steps, known limitations and credits — is in the [project README](../README.md). The [AV1 lab guide](../docs/av1-lab.md) covers the isolated AV1/Main10 test backend.
-
-Quick reference:
-
-- Build: `dotnet build CodecSwapper -c Release`
-- Package (with `CodecLab`): `.\Package-CodecSwapper.ps1 -CodecLabSource <a CodecLab folder with runtime\\, Assets\\ and Backend\\>`
-- Data folder: `%LOCALAPPDATA%\CodecSwapper`
+See the [project README](../README.md) and [stream profile guide](../docs/stream-profiles.md) for setup, current AV1 limits and recovery. App data lives in `%LOCALAPPDATA%\CodecSwapper`.
