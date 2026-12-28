@@ -139,7 +139,7 @@ class Supervisor:
   self.experimental=False;self.restart_on_close=True;self.restoration_confirmed=False
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'shared-decoder-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'live-refresh-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -271,6 +271,15 @@ class Supervisor:
    self.host_state['original_frame_rate']=self.original_frame_rate
    atomic_json(self.host_path,self.host_state)
   if value.get('error') or abs(value['display_hz']-fps)>.1:raise RuntimeError('Frame did not accept the requested display rate.')
+ def observe_frame_rate(self):
+  # Observe the panel after the paired stream starts, rather than trying
+  # to force its native/menu refresh through a local OpenVR preference.
+  script=(self.package/'frame_rate_remote.py').read_text().replace('__FPS__','0')
+  value=json.loads(self.frame(script,6))
+  rate=value.get('display_hz')
+  if value.get('error') or not isinstance(rate,(int,float)) or isinstance(rate,bool) or not any(abs(rate-hz)<=.1 for hz in (90,120)):
+   raise RuntimeError('Live Frame display rate could not be observed.')
+  return int(round(rate))
  def read_settings(self):return json.loads((self.steam/'config/steamvr.vrsettings').read_text(encoding='utf-8-sig'))
  def load_host_state(self):
   # Called while this process holds the owner lock, before any setting changes.
@@ -365,7 +374,7 @@ class Supervisor:
    if codec=='H.264':raise RuntimeError('Stock 7.2 trial supports AV1 or stock HEVC only')
    if codec=='AV1' and (fps!=90 or target>100):raise RuntimeError('Stock 7.2 first trial requires 90 Hz and at most 100 Mbps')
   self.update(state='switching',active_codec='Unknown',operation_id=operation_id,last_result=None,
-   message='Reconnecting SteamVR and the Frame with matching codecs.')
+   observed_display_hz=None,message='Reconnecting SteamVR and the Frame with matching codecs.')
   self.experimental=True
   self.phase='stopping stream';stop_error=None
   try:self.cef('stop')
@@ -376,9 +385,12 @@ class Supervisor:
   if recovered['current_driver']!='qcom-iris' or recovered['client_trial_active']:raise RuntimeError('Stock codec recovery failed.')
   if getattr(self,'stock72',False) and codec=='AV1':
    self.phase='waiting for Frame decoder availability';self.wait_decoder_available(recovered,stop_error=stop_error)
-  self.phase='Frame display rate';self.frame_rate(fps)
-  if getattr(self,'stock72',False) and codec=='AV1':
-   self.phase='waiting for Frame decoder after display change';self.wait_decoder_available(stop_error=stop_error)
+  # On stock 7.2 the native panel can report 120 Hz in the Steam
+  # menu even when Windows requests a 90-fps stream. Do not change
+  # the headset's display preference; the host source FPS is verified
+  # independently below. Legacy driver-switch trials retain their path.
+  if not getattr(self,'stock72',False):
+   self.phase='Frame display rate';self.frame_rate(fps)
   self.phase='host settings';self.save_host_settings(codec,target,fps)
   self.phase='Frame codec activation'
   if codec=='AV1':
@@ -409,9 +421,19 @@ class Supervisor:
      if self.stats()['locks']>before:ready=True;break
    time.sleep(.5)
   if not ready:raise RuntimeError('Matching hardware stream did not start.')
+  observed_display_hz=None
+  message=codec+' connected over the dedicated dongle.'
+  if getattr(self,'stock72',False) and codec=='AV1':
+   # Encoder source FPS and increasing bitstream locks are hard gates;
+   # a panel-rate query is telemetry, not evidence of picture presentation.
+   try:observed_display_hz=self.observe_frame_rate()
+   except (RuntimeError,OSError,ValueError,TypeError,AttributeError,subprocess.TimeoutExpired):pass
+   message=f'AV1 encoder active at {fps} FPS; patched stock decoder client opened. '
+   message+=f'Frame reports {observed_display_hz} Hz display refresh. ' if observed_display_hz is not None else 'Frame display refresh unverified. '
+   message+='Verify headset output.'
   self.experimental=codec!='HEVC'
   self.update(state='ready',active_codec=codec,target_mbps=target,fps=fps,stream_pid=self.pid,
-   message='AV1 encoder active; patched stock decoder client opened. Verify headset output.' if getattr(self,'stock72',False) and codec=='AV1' else codec+' connected over the dedicated dongle.',last_result={'ok':True},operation_id=operation_id)
+   observed_display_hz=observed_display_hz,message=message,last_result={'ok':True},operation_id=operation_id)
  def recover(self,restart=True):
   """Restore the stock Frame client/decoder and the user's HEVC settings.
 
@@ -424,7 +446,7 @@ class Supervisor:
   restored=self.action('rollback')['inventory']
   if restored['current_driver']!='qcom-iris' or restored['client_trial_active']:raise RuntimeError('Stock codec restoration could not be confirmed.')
   if self.experimental:
-   if self.original_frame_rate in (90,120):self.frame_rate(self.original_frame_rate)
+   if not getattr(self,'stock72',False) and self.original_frame_rate in (90,120):self.frame_rate(self.original_frame_rate)
    self.save_host_settings('HEVC',self.status['target_mbps'],self.status['fps'])
    if restart:self.start_server('HEVC',self.status['target_mbps'],self.status['fps']);self.cef('start')
   self.experimental=False

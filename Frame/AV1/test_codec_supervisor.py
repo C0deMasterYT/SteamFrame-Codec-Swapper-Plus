@@ -225,6 +225,45 @@ class SessionLifecycleTests(unittest.TestCase):
    with self.assertRaisesRegex(RuntimeError,'busy'):instance.run(['test'])
   recover.assert_called_once_with(True)
   self.assertTrue(instance.restoration_confirmed)
+ def test_stock72_verifies_90fps_without_forcing_panel_rate(self):
+  for observation in (120,RuntimeError('display query unavailable')):
+   with self.subTest(observation=observation):
+    instance=self.make();instance.stock72=True;instance.pid=73
+    stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
+    trial={'current_driver':'qcom-iris','client_trial_active':True,'client_codec':'AV1','open_decoder_users':[{'patched_client':True}]}
+    encoder={'errors':0,'initializes':1,'locks':1,'source_fps_num':90,'source_fps_den':1}
+    probe=Mock(side_effect=observation) if isinstance(observation,Exception) else Mock(return_value=observation)
+    with patch.object(instance,'update') as update,patch.object(instance,'cef'),patch.object(instance,'stop_server'),         patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},trial]),         patch.object(instance,'frame_rate') as write_rate,patch.object(instance,'observe_frame_rate',probe),         patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server'),         patch.object(instance,'stats',side_effect=[encoder,{'codec':'AV1'},{'locks':2}]),patch.object(service.time,'sleep'):
+     instance.switch('AV1',100,90)
+    write_rate.assert_not_called();save.assert_called_once_with('AV1',100,90);probe.assert_called_once()
+    ready=update.call_args.kwargs
+    self.assertEqual((ready['state'],ready['active_codec'],ready['fps']),('ready','AV1',90))
+    self.assertEqual(ready['observed_display_hz'],None if isinstance(observation,Exception) else observation)
+ def test_stock72_recovery_does_not_modify_panel_preference(self):
+  instance=self.make();instance.stock72=True;instance.experimental=True;instance.original_frame_rate=120
+  inventory={'inventory':{'current_driver':'qcom-iris','client_trial_active':False}}
+  with patch.object(instance,'stop_server'),patch.object(instance,'cef'),patch.object(instance,'action',return_value=inventory),       patch.object(instance,'save_host_settings') as save,patch.object(instance,'frame_rate') as rate:
+   instance.recover(restart=False)
+  rate.assert_not_called();save.assert_called_once_with('HEVC',300,90)
+ def test_frame_rate_observation_uses_read_only_template(self):
+  instance=self.make();instance.package=pathlib.Path(service.__file__).parent
+  with patch.object(instance,'frame',return_value='{"display_hz":120,"error":0}') as frame:
+   self.assertEqual(instance.observe_frame_rate(),120)
+  self.assertIn('fps=0',frame.call_args.args[0]);self.assertEqual(frame.call_args.args[1],6)
+ def test_frame_rate_template_query_and_matching_rate_never_request_settings(self):
+  import contextlib,ctypes
+  template=(pathlib.Path(service.__file__).parent/'frame_rate_remote.py').read_text()
+  for requested in (0,120):
+   lib=Mock();system=[None]*24;system[23]=lambda device,prop,error:120.0
+   def table(name,error):
+    self.assertEqual(name,b'FnTable:IVRSystem_026')
+    return system
+   lib.VR_GetGenericInterface.side_effect=table
+   output=io.StringIO()
+   with patch.object(ctypes,'CDLL',return_value=lib),patch.object(ctypes,'cast',side_effect=lambda p,t:p),        patch.object(ctypes,'CFUNCTYPE',return_value=lambda function:function),contextlib.redirect_stdout(output):
+    exec(compile(template.replace('__FPS__',str(requested)),'frame_rate_remote.py','exec'),{})
+   self.assertEqual(json.loads(output.getvalue())['display_hz'],120.0)
+   lib.VR_GetGenericInterface.assert_called_once();lib.VR_ShutdownInternal.assert_called_once()
  def test_stock72_refuses_h264_before_stopping_stream(self):
   instance=self.make();instance.stock72=True
   with patch.object(instance,'stop_server') as stop:
