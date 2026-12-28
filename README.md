@@ -50,6 +50,7 @@ AV1 uses the stock decoder with a temporary Frame client mount. The 10-bit optio
 | Windows warns about the app | It is unsigned. *More info → Run anyway*. |
 | The app can't reach the Frame | Check the address (`frame` on Wi-Fi, `10.35.78.1` with the dongle), that Developer Mode is on and the password is set. Your codec choice is applied when the Frame comes back. |
 | H.264 is refused | The Frame's client changed in a way the app does not recognise. Default (HEVC) keeps working; look for a new version on the Releases page. |
+| Driver not recognised or override unavailable | Open **Steam Link driver limits → Driver details** and check the DLL path, build and verification result. This checks the optional bitrate override separately from codec setup. Keep the backups and receipts. If both limits already show a custom value, use the original patcher's restore option before installing a different override. |
 | After a SteamVR update H.264 or the high bitrate stops working | Install the SteamVR driver and the bitrate patch again, or choose Default (HEVC). |
 | The streaming width does not affect H.264 | Expected: H.264 is limited to 1024 px width. HEVC can be set up to 2048 px. |
 | AV1 capability query reports 10-bit unsupported | The installed NVIDIA driver/GPU does not advertise the required NVENC AV1 capability; the Main10 test will fail closed. |

@@ -53,6 +53,7 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _forgetPassword = new("Forget Frame password");
     private readonly ToolStripMenuItem _patchMenu = new("Steam Link driver limits");
     private readonly ToolStripMenuItem _patchState = new() { Enabled = false };
+    private readonly ToolStripMenuItem _driverDetails = new("Driver details…");
     private readonly ToolStripMenuItem _installPatch = new("Install 500 Mbps driver ceiling");
     private readonly ToolStripMenuItem _removePatch = new("Restore original driver");
     private readonly ToolStripMenuItem _admin = new("Restart as administrator");
@@ -165,7 +166,8 @@ public sealed partial class TrayApp : ApplicationContext
         _installPatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: true));
         _removePatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: false));
         _admin.Click += (_, _) => { if (Elevation.RestartElevated()) ExitApp(); };
-        _patchMenu.DropDownItems.AddRange([_patchState, new ToolStripSeparator(), _installPatch, _highCap, _removePatch,
+        _driverDetails.Click += async (_, _) => await RunAsync(ShowDriverDetailsAsync);
+        _patchMenu.DropDownItems.AddRange([_patchState, _driverDetails, new ToolStripSeparator(), _installPatch, _highCap, _removePatch,
             new ToolStripSeparator(), _installSlider, _restoreSlider, new ToolStripSeparator(), _admin]);
         _patchMenu.DropDownOpening += async (_, _) =>
         {
@@ -540,14 +542,65 @@ public sealed partial class TrayApp : ApplicationContext
         Balloon("Steam Link target bitrate", message, ToolTipIcon.Info);
     }
 
+    private async Task ShowDriverDetailsAsync()
+    {
+        string report;
+        try
+        {
+            var status = await _patch.InspectAsync();
+            report = status.LimitStatus + "\n" + status.Message + "\n\n" + status.Details;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            report = $"Steam Link driver inspection failed.\n{_paths.Driver}\n{error.Message}";
+        }
+        using var dialog = new Form
+        {
+            Text = "Steam Link driver details", StartPosition = FormStartPosition.CenterScreen,
+            MinimumSize = new Size(440, 320), ClientSize = new Size(740, 460), MinimizeBox = false,
+            Padding = new Padding(12), AutoScaleMode = AutoScaleMode.Dpi
+        };
+        var details = new TextBox
+        {
+            Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
+            Text = report.ReplaceLineEndings(), WordWrap = true, BackColor = SystemColors.Window
+        };
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true,
+            Padding = new Padding(0, 8, 0, 0)
+        };
+        var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.OK };
+        var copy = new Button { Text = "Copy driver details", AutoSize = true };
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(details.Text); copy.Text = "Copied"; }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                details.Focus();
+                details.SelectAll();
+                copy.Text = "Press Ctrl+C to copy";
+            }
+        };
+        actions.Controls.Add(close);
+        actions.Controls.Add(copy);
+        dialog.Controls.Add(details);
+        dialog.Controls.Add(actions);
+        dialog.CancelButton = close;
+        dialog.ShowDialog();
+    }
+
     private async Task RefreshPatchMenuAsync()
     {
+        _patchState.Text = "Checking Steam Link driver…";
+        _installPatch.Enabled = _removePatch.Enabled = _highCap.Enabled = false;
         try
         {
             var state = await _patch.InspectAsync();
             _driverLimit = state.InstalledCapMbps;
             _highCap.Enabled = state.CanApply || (state.CanRestore && state.InstalledCapMbps == 500);
-            _patchState.Text = (state.IsPatched ? $"Installed: up to {state.InstalledCapMbps} Mbps" : state.IsSupported ? "Not installed (232 Mbps maximum)" : "Driver not recognised") + (state.IsSupported && state.CapsOnly ? " (limits only)" : "");
+            _patchState.Text = state.LimitStatus;
+            _driverDetails.ToolTipText = state.VerificationError.Length > 0 ? state.VerificationError : state.Message;
             _installPatch.Enabled = state.CanApply;
             _removePatch.Enabled = state.CanRestore;
             _installPatch.ToolTipText = _removePatch.ToolTipText = state.VrServerRunning ? "Close SteamVR first." : "";

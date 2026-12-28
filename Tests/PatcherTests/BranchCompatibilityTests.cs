@@ -41,10 +41,28 @@ public sealed class BranchCompatibilityTests
             var path = Path.Combine(root.FullName, "driver_vrlink.dll");
             await File.WriteAllBytesAsync(path, original, ct);
             var patcher = new BitratePatcher(PatchManifest.LoadSupported(), () => false);
+            // A previous external override has no verifiable receipt. Report the values
+            // without authorizing another install or guessing at an original backup.
+            var modified = (byte[])original.Clone();
+            var limits = AdaptivePatchScanner.DiscoverCapsOnly(original);
+            foreach (var limit in limits.Changes)
+                BitConverter.GetBytes(2000f).CopyTo(modified, limit.FileOffset);
+            var other = Path.Combine(root.FullName, "external.dll");
+            await File.WriteAllBytesAsync(other, modified, ct);
+            var unknown = await patcher.InspectAsync(other, ct);
+            Assert.Contains("2000 Mbps", unknown.VerificationError);
+            Assert.False(unknown.CanApply);
+            Assert.False(unknown.CanRestore);
+            Assert.Null(unknown.InstalledCapMbps);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => patcher.ApplyAutoAsync(other, ct));
+            Assert.Equal(modified, await File.ReadAllBytesAsync(other, ct));
             foreach (int ceiling in new[] { 500, 1000, 500 })
             {
                 var applied = ceiling == 500 ? await patcher.ApplyAsync(path, ct) : await patcher.ApplyAutoAsync(path, ct);
                 Assert.Equal(ceiling, applied.InstalledCapMbps);
+                // Simulate a malformed receipt left behind by a different build.
+                var stale = path + ".steam-frame-bitrate-unrelated.bak.patch.json";
+                await File.WriteAllTextAsync(stale, "{}", ct);
                 Assert.True((await patcher.InspectAsync(path, ct)).CanRestore);
                 Assert.False((await patcher.RestoreAsync(path, ct)).IsPatched);
                 Assert.Equal(original, await File.ReadAllBytesAsync(path, ct));
