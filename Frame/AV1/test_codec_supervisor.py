@@ -221,10 +221,48 @@ class SessionLifecycleTests(unittest.TestCase):
   instance.root=Mock(returncode=0);instance.root.poll.return_value=None
   instance.config={'initial_codec':'AV1','target_mbps':100,'fps':90}
   instance.restart_on_close=True;instance.stop_heartbeat=threading.Event()
-  with patch.object(instance,'update'),patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),       patch.object(instance,'load_host_state'),patch.object(instance,'switch',side_effect=RuntimeError('busy')),       patch.object(instance,'recover') as recover:
+  with patch.object(instance,'update'),patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),       patch.object(instance,'load_host_state'),patch.object(instance,'switch',side_effect=RuntimeError('busy')),       patch.object(instance,'recover') as recover,patch.object(instance,'action',return_value={'closed':True,'stock_client_verified':True,'sha256':'8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f'}):
    with self.assertRaisesRegex(RuntimeError,'busy'):instance.run(['test'])
   recover.assert_called_once_with(True)
   self.assertTrue(instance.restoration_confirmed)
+ def test_initial_failure_not_replaced_by_rollback_and_close_failures(self):
+  instance=self.make();instance.stock72=True;instance.authenticated=True
+  instance.root=Mock(returncode=1);instance.root.poll.return_value=None
+  instance.config={'initial_codec':'AV1','target_mbps':100,'fps':90}
+  instance.restart_on_close=True;instance.stop_heartbeat=threading.Event()
+  with patch.object(instance,'update'),patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),       patch.object(instance,'load_host_state'),patch.object(instance,'switch',side_effect=RuntimeError('encoder response failed')),       patch.object(instance,'recover',side_effect=RuntimeError('rollback rejected')),       patch.object(instance,'action',side_effect=RuntimeError('close rejected')):
+   with self.assertRaisesRegex(RuntimeError,'encoder response failed'):instance.run(['test'])
+  self.assertFalse(instance.restoration_confirmed);self.assertTrue(instance.stop_heartbeat.is_set())
+  self.assertEqual(instance.root_exit_code,1)
+  self.assertEqual(len(instance.recovery_errors),3)
+  self.assertIn('rollback rejected',instance.recovery_errors[0])
+  self.assertIn('close rejected',instance.recovery_errors[1])
+  status=service.failure_status(instance.phase,'encoder response failed',False,instance.recovery_errors,instance.root_exit_code)
+  self.assertEqual(status['last_result']['error'],'encoder response failed')
+  self.assertIn('rollback rejected',status['message'])
+ def test_stock72_host_settings_restored_even_if_frame_rejects_rollback(self):
+  instance=self.make();instance.stock72=True;instance.experimental=True
+  with patch.object(instance,'stop_server'),patch.object(instance,'cef'),       patch.object(instance,'action',side_effect=RuntimeError('remote rollback rejected')),       patch.object(instance,'save_host_settings') as save,patch.object(instance,'start_server') as start:
+   with self.assertRaisesRegex(RuntimeError,'remote rollback rejected'):instance.recover()
+  save.assert_called_once_with('HEVC',300,90);start.assert_not_called()
+ def test_stock72_close_ack_without_exact_client_hash_is_not_confirmation(self):
+  instance=self.make();instance.stock72=True;instance.authenticated=True
+  instance.root=Mock(returncode=0);instance.root.poll.return_value=None
+  instance.restart_on_close=True;instance.stop_heartbeat=threading.Event()
+  with patch.object(instance,'recover'),patch.object(instance,'update'),       patch.object(instance,'action',return_value={'closed':True,'stock_client_verified':True,'sha256':'wrong'}):
+   instance.finish()
+  self.assertFalse(instance.restoration_confirmed)
+  self.assertIn('exact stock client',instance.recovery_errors[0])
+ def test_verification_snapshot_survives_inventory_failure(self):
+  instance=self.make();instance.stock72=True;instance.pid=73
+  stock={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[],'blocking_decoder_users':[]}
+  with tempfile.TemporaryDirectory() as directory:
+   instance.directory=pathlib.Path(directory)
+   with patch.object(instance,'update'),patch.object(instance,'cef'),patch.object(instance,'stop_server'),        patch.object(instance,'action',side_effect=[{'inventory':stock},{'bound':True},{'mounted':True},RuntimeError('inventory failed')]),        patch.object(instance,'save_host_settings'),patch.object(instance,'start_server'):
+    with self.assertRaisesRegex(RuntimeError,'inventory failed'):instance.switch('AV1',100,90)
+   recorded=json.loads((instance.directory/'stream-verification.json').read_text())
+   self.assertEqual(recorded['step'],'inventory');self.assertEqual(recorded['error'],'inventory failed')
+   self.assertFalse(recorded['ready'])
  def test_stock72_verifies_90fps_without_forcing_panel_rate(self):
   for observation in (120,RuntimeError('display query unavailable')):
    with self.subTest(observation=observation):
@@ -241,7 +279,7 @@ class SessionLifecycleTests(unittest.TestCase):
     self.assertEqual(ready['observed_display_hz'],None if isinstance(observation,Exception) else observation)
  def test_stock72_recovery_does_not_modify_panel_preference(self):
   instance=self.make();instance.stock72=True;instance.experimental=True;instance.original_frame_rate=120
-  inventory={'inventory':{'current_driver':'qcom-iris','client_trial_active':False}}
+  inventory={'inventory':{'current_driver':'qcom-iris','client_trial_active':False,'client_sha256':'8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f'}}
   with patch.object(instance,'stop_server'),patch.object(instance,'cef'),patch.object(instance,'action',return_value=inventory),       patch.object(instance,'save_host_settings') as save,patch.object(instance,'frame_rate') as rate:
    instance.recover(restart=False)
   rate.assert_not_called();save.assert_called_once_with('HEVC',300,90)

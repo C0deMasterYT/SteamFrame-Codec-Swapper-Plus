@@ -222,6 +222,24 @@ class Stock72Tests(unittest.TestCase):
                     stock.stock_guard()
                 decoder.assert_not_called()
 
+    def test_close_acknowledges_only_verified_restoration(self):
+        session = stock.Session()
+        with patch.object(session, 'cleanup') as cleanup, patch.object(session, 'stock_client') as verify:
+            result = session.close()
+            cleanup.assert_called_once()
+            verify.assert_called_once()
+            self.assertEqual(result, {'closed': True, 'stock_client_verified': True, 'sha256': stock.CLIENT_STOCK_SHA})
+        with patch.object(session, 'cleanup', side_effect=RuntimeError('mount still in use')), patch.object(session, 'stock_client') as verify:
+            with self.assertRaisesRegex(RuntimeError, 'mount still in use'):
+                session.close()
+            verify.assert_not_called()
+
+    def test_close_refuses_ack_when_stock_fingerprint_is_unverified(self):
+        session = stock.Session()
+        with patch.object(session, 'cleanup'), patch.object(session, 'stock_client', side_effect=RuntimeError('unexpected fingerprint')):
+            with self.assertRaisesRegex(RuntimeError, 'unexpected fingerprint'):
+                session.close()
+
     def test_mount_failure_rolls_back_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             session = stock.Session()

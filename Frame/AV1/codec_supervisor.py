@@ -96,9 +96,23 @@ def root_stderr_category(line):
  if 'syntaxerror' in value or 'unterminated quoted string' in value or 'unexpected eof' in value:return 'remote command or helper syntax error'
  if 'argument list too long' in value:return 'remote command too long'
  if 'command not found' in value or 'no such file or directory' in value or 'filenotfounderror' in value:return 'remote command or file unavailable'
+ if 'patched vrlink still running' in value:return 'patched VRLink did not exit'
+ if 'umount failed' in value:return 'temporary VRLink unmount failed'
+ if 'temporary mount remains' in value:return 'temporary VRLink mount remains'
+ if 'unexpected vrlink mount' in value:return 'unexpected VRLink mount or fingerprint'
+ if 'broken pipe' in value or 'connection reset' in value or 'connection closed' in value:return 'SSH connection ended unexpectedly'
  if 'traceback' in value:return 'remote Python helper exception'
  if value.strip():return 'other SSH/sudo stderr output (not recorded)'
  return None
+def diagnostic_error(error):
+ # Keep useful typed diagnostics; never dump arbitrary exception reprs or
+ # paired subprocess arguments (they may include authentication context).
+ if isinstance(error,RuntimeError):return str(error)[:900]
+ if isinstance(error,json.JSONDecodeError):return f'Invalid JSON at line {error.lineno}, column {error.colno}'
+ if isinstance(error,KeyError) and len(error.args)==1 and isinstance(error.args[0],str) and re.fullmatch(r'[A-Za-z0-9_]{1,80}',error.args[0]):return 'Missing response field: '+error.args[0]
+ if isinstance(error,subprocess.TimeoutExpired):return 'Paired command timed out'
+ if isinstance(error,OSError):return type(error).__name__+' (errno '+str(error.errno)+')'
+ return type(error).__name__
 def host_values(driver):return {key:driver[key] for key in HOST_KEYS if key in driver}
 def host_original(current,saved):
  """The user's stream settings. A session that ended before restoring leaves its own values
@@ -137,9 +151,10 @@ class Supervisor:
   self.root_stderr_categories=set();self.root_stderr_lock=threading.Lock();self.root_stderr_thread=None;self.root_startup_noise=0
   # True while a non-HEVC codec is active or a switch may have left partial changes.
   self.experimental=False;self.restart_on_close=True;self.restoration_confirmed=False
+  self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'live-refresh-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'recovery-diagnostics-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -209,10 +224,10 @@ class Supervisor:
     raise RuntimeError('Unexpected non-JSON Frame administrator response.'+self.root_error_context()) from None
    if not isinstance(response,dict):raise RuntimeError('Invalid Frame administrator response shape.')
    return response
- def action(self,name):
+ def action(self,name,timeout=50):
   try:self.root.stdin.write(json.dumps({'action':name})+'\n');self.root.stdin.flush()
   except (OSError,ValueError):raise RuntimeError('Frame administrator input pipe closed.'+self.root_error_context()) from None
-  response=self.root_receive()
+  response=self.root_receive(timeout)
   if response.get('ok') is not True:raise RuntimeError('Frame '+name+' rejected: '+str(response.get('error','Frame rejected codec operation.')))
   return response['result']
  def authenticate(self,password):
@@ -402,25 +417,39 @@ class Supervisor:
   self.phase='starting Frame stream';self.cef('start')
   self.phase='verifying hardware stream'
   deadline=time.monotonic()+20;ready=False
-  while time.monotonic()<deadline:
-   receiver=self.action('inventory')
-   stock72=getattr(self,'stock72',False)
-   expected='steam-frame-av1-lab' if codec=='AV1' and not stock72 else 'qcom-iris'
-   users=receiver['open_decoder_users']
-   if stock72 and codec=='AV1':
-    # An unrelated decoder open is not evidence the patched client is running.
-    users=[user for user in users if user.get('patched_client')]
-    if receiver['client_codec']!='AV1' or not receiver['client_trial_active']:raise RuntimeError('Temporary AV1 client mount has disappeared.')
-   if stock72 and codec=='HEVC':users=[user for user in users if user.get('decoder_user')=='stock-vrlink']
-   if receiver['current_driver']==expected and users:
-    if codec=='HEVC':ready=True;break
-    state=self.stats();identity=self.stats('identity')
-    self.check_encoder_errors(state,codec,target,fps)
-    if state['initializes'] and state['locks'] and identity['codec']==codec and state['source_fps_num']==fps*state['source_fps_den']:
-     before=state['locks'];time.sleep(.5)
-     if self.stats()['locks']>before:ready=True;break
-   time.sleep(.5)
-  if not ready:raise RuntimeError('Matching hardware stream did not start.')
+  observation={'observed_epoch':time.time(),'codec':codec,'target_mbps':target,'fps':fps,'step':'inventory'}
+  try:
+   while time.monotonic()<deadline:
+    self.phase='verifying Frame decoder identity';observation['step']='inventory'
+    receiver=self.action('inventory')
+    stock72=getattr(self,'stock72',False)
+    expected='steam-frame-av1-lab' if codec=='AV1' and not stock72 else 'qcom-iris'
+    users=receiver['open_decoder_users']
+    observation['receiver']={key:receiver.get(key) for key in ('current_driver','client_sha256','client_trial_active','client_codec','open_decoder_users')}
+    if stock72 and codec=='AV1':
+     users=[user for user in users if user.get('patched_client')]
+     if receiver['client_codec']!='AV1' or not receiver['client_trial_active']:raise RuntimeError('Temporary AV1 client mount has disappeared.')
+    if stock72 and codec=='HEVC':users=[user for user in users if user.get('decoder_user')=='stock-vrlink']
+    if receiver['current_driver']==expected and users:
+     if codec=='HEVC':ready=True;break
+     self.phase='verifying PC encoder counters';observation['step']='encoder counters'
+     state=self.stats();observation['encoder']=state
+     self.phase='verifying PC encoder identity';observation['step']='encoder identity'
+     identity=self.stats('identity');observation['identity']=identity
+     self.check_encoder_errors(state,codec,target,fps)
+     if state['initializes'] and state['locks'] and identity['codec']==codec and state['source_fps_num']==fps*state['source_fps_den']:
+      self.phase='verifying continuing AV1 encoder output';observation['step']='continuing encoder output'
+      before=state['locks'];time.sleep(.5)
+      if self.stats()['locks']>before:ready=True;break
+    time.sleep(.5)
+   if not ready:raise RuntimeError('Matching hardware stream did not start.')
+  except Exception as error:
+   observation['error']=diagnostic_error(error)
+   raise
+  finally:
+   observation['ready']=ready;observation['observed_epoch']=time.time()
+   try:atomic_json(self.directory/'stream-verification.json',observation)
+   except (OSError,AttributeError):pass
   observed_display_hz=None
   message=codec+' connected over the dedicated dongle.'
   if getattr(self,'stock72',False) and codec=='AV1':
@@ -434,11 +463,34 @@ class Supervisor:
   self.experimental=codec!='HEVC'
   self.update(state='ready',active_codec=codec,target_mbps=target,fps=fps,stream_pid=self.pid,
    observed_display_hz=observed_display_hz,message=message,last_result={'ok':True},operation_id=operation_id)
+ def recover_stock72(self,restart=True):
+  errors=[]
+  if self.experimental:
+   try:self.stop_server()
+   except Exception as error:errors.append('Stop SteamVR: '+diagnostic_error(error))
+   try:self.cef('stop')
+   except Exception:pass # The authenticated root rollback still verifies the exact mount.
+  try:
+   result=self.action('rollback')['inventory']
+   if result['current_driver']!='qcom-iris' or result['client_trial_active'] or result.get('client_sha256')!='8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f':
+    raise RuntimeError('Stock codec restoration could not be confirmed.')
+  except Exception as error:errors.append('Frame rollback: '+diagnostic_error(error))
+  # Windows settings can be restored even if the SSH link or remote cleanup
+  # failed. save_host_settings independently refuses a running vrserver.
+  if self.experimental:
+   try:self.save_host_settings('HEVC',self.status['target_mbps'],self.status['fps'])
+   except Exception as error:errors.append('Windows settings rollback: '+diagnostic_error(error))
+   if restart and not errors:
+    try:self.start_server('HEVC',self.status['target_mbps'],self.status['fps']);self.cef('start')
+    except Exception as error:errors.append('Restart stock stream: '+diagnostic_error(error))
+  if errors:raise RuntimeError('; '.join(errors))
+  self.experimental=False
  def recover(self,restart=True):
   """Restore the stock Frame client/decoder and the user's HEVC settings.
 
   SteamVR only needs stopping while an experimental codec is (or may be) active.
   restart=False leaves SteamVR closed, e.g. after the user quit it."""
+  if getattr(self,'stock72',False):return self.recover_stock72(restart)
   if self.experimental:
    self.stop_server()
    try:self.cef('stop')
@@ -450,6 +502,47 @@ class Supervisor:
    self.save_host_settings('HEVC',self.status['target_mbps'],self.status['fps'])
    if restart:self.start_server('HEVC',self.status['target_mbps'],self.status['fps']);self.cef('start')
   self.experimental=False
+ def finish(self):
+  errors=[];rollback_ok=False;close_ok=False;stock72=getattr(self,'stock72',False)
+  self.root_exit_code=None
+  try:
+   if self.authenticated:
+    try:
+     self.recover(self.restart_on_close);rollback_ok=True
+     self.update(active_codec='HEVC',stream_pid=self.pid)
+    except Exception as error:errors.append('Recovery: '+diagnostic_error(error))
+   if self.root:
+    try:
+     if self.root.poll() is None:
+      if self.authenticated:
+       if stock72:
+        response=self.action('close',timeout=30)
+        if response.get('closed') is not True or response.get('stock_client_verified') is not True or response.get('sha256')!='8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f':
+         raise RuntimeError('Frame did not acknowledge exact stock client restoration.')
+        close_ok=True
+       else:
+        self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush()
+     elif self.authenticated:errors.append('Frame administrator session ended before close acknowledgement.')
+    except Exception as error:errors.append('Frame close: '+diagnostic_error(error))
+    finally:
+     try:self.root.stdin.close()
+     except Exception as error:errors.append('Close administrator input: '+diagnostic_error(error))
+     try:self.root.wait(timeout=25)
+     except Exception as error:errors.append('Wait for administrator exit: '+diagnostic_error(error))
+     self.root_exit_code=self.root.returncode
+     if self.authenticated and self.root_exit_code!=0:
+      thread=getattr(self,'root_stderr_thread',None)
+      if thread:thread.join(timeout=.25)
+      context=self.root_error_context() if hasattr(self,'root_stderr_lock') else ''
+      errors.append('Frame administrator exit code: '+str(self.root_exit_code)+context)
+  finally:
+   self.stop_heartbeat.set()
+   if self.watch:
+    try:self.watch.close()
+    except Exception as error:errors.append('Close server watch: '+diagnostic_error(error))
+    self.watch=None
+   self.recovery_errors=errors
+   self.restoration_confirmed=bool(stock72 and self.authenticated and rollback_ok and close_ok and self.root_exit_code==0 and not errors)
  def run(self,credentials):
   self.update();threading.Thread(target=self.heartbeat,daemon=True).start()
   try:
@@ -472,10 +565,13 @@ class Supervisor:
       self.update(state='switching',active_codec='Unknown',operation_id=identifier,last_result=None,message='Restoring stock HEVC and closing the temporary session.')
       self.stopping=True;break
      try:self.switch(value['codec'],value['target_mbps'],value['fps'],identifier)
-     except Exception:
-      self.recover()
+     except Exception as error:
+      original=diagnostic_error(error)
+      try:self.recover()
+      except Exception as recovery_error:
+       raise RuntimeError(original+'; recovery: '+diagnostic_error(recovery_error)) from None
       self.update(state='error',active_codec='HEVC',stream_pid=self.pid,operation_id=identifier,
-       message='Codec switch failed; stock HEVC was restored.',last_result={'ok':False,'error':'Codec switch failed; stock HEVC was restored.'})
+       message='Codec switch failed: '+original+'. Stock HEVC was restored.',last_result={'ok':False,'error':original})
     if self.stopping:break
     if self.pid and not self.server_alive():
      # SteamVR exited. Restore without relaunching it unless it was already started again.
@@ -488,30 +584,23 @@ class Supervisor:
     time.sleep(.5)
   finally:
    password=None
-   if self.authenticated:
-    try:
-     self.recover(self.restart_on_close);self.update(active_codec='HEVC',stream_pid=self.pid)
-    finally:
-     if self.root and self.root.poll() is None:
-      self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close();self.root.wait(timeout=20)
-      if getattr(self,'stock72',False) and self.root.returncode:raise RuntimeError('Frame root helper did not confirm clean exit.')
-   elif self.root and self.root.poll() is None:self.root.stdin.close();self.root.wait(timeout=20)
-   if self.watch:self.watch.close();self.watch=None
-   self.stop_heartbeat.set()
-   # An error can occur before activation but after settings were saved.
-   # Only a completed verified rollback and clean stock helper exit permits
-   # the UI to offer another trial without a manual inspection.
-   self.restoration_confirmed=bool(getattr(self,'stock72',False) and self.authenticated and self.root and self.root.returncode==0)
-   if sys.exc_info()[0] in (None,KeyboardInterrupt):
+   primary=sys.exc_info()[1]
+   self.finish()
+   if self.recovery_errors and (primary is None or isinstance(primary,KeyboardInterrupt)):
+    self.phase='recovery'
+    raise RuntimeError('Codec session closed without confirmed restoration.')
+   if primary is None or isinstance(primary,KeyboardInterrupt):
     self.update(state='closed',message='Temporary codec session closed; HEVC restored.' if self.restart_on_close or not self.authenticated
      else 'Temporary codec session closed after SteamVR exited; HEVC settings restored.',last_result={'ok':True},restoration_confirmed=self.restoration_confirmed)
 
-def failure_status(phase,reason,restored=False):
+def failure_status(phase,reason,restored=False,recovery_errors=None,root_exit_code=None):
  message='Codec service could not complete at '+phase+'. '+reason
  if restored:
   message+=' Stock VRLink and saved HEVC settings were restored; presentation is not verified.'
+ if recovery_errors:message+=' Recovery: '+'; '.join(recovery_errors)[:1600]
  return {'state':'closed' if restored else 'error','active_codec':'HEVC' if restored else 'Unknown',
-         'message':message,'last_result':{'ok':False,'error':reason},'restoration_confirmed':bool(restored)}
+         'message':message,'last_result':{'ok':False,'error':reason},'restoration_confirmed':bool(restored),
+         'failure_phase':phase,'recovery_errors':recovery_errors or [],'root_exit_code':root_exit_code}
 
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--service',action='store_true');parser.add_argument('--session-dir',type=pathlib.Path,required=True);parser.add_argument('--config',type=pathlib.Path,required=True);a=parser.parse_args()
@@ -534,8 +623,8 @@ def main():
   pass
  except Exception as error:
   supervisor.stop_heartbeat.set()
-  reason=str(error) if isinstance(error,RuntimeError) else type(error).__name__
-  supervisor.update(**failure_status(supervisor.phase,reason,supervisor.restoration_confirmed))
+  reason=diagnostic_error(error)
+  supervisor.update(**failure_status(supervisor.phase,reason,supervisor.restoration_confirmed,supervisor.recovery_errors,supervisor.root_exit_code))
   raise SystemExit(1)
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()

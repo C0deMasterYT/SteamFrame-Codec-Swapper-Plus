@@ -305,6 +305,13 @@ class Session:
             shutil.rmtree(self.directory)
             self.directory = self.source = None
 
+    def close(self):
+        # An explicit protocol acknowledgement is emitted only after
+        # temporary files are gone and the installed client is verified.
+        self.cleanup()
+        self.stock_client()
+        return {'closed': True, 'stock_client_verified': True, 'sha256': CLIENT_STOCK_SHA}
+
 
 
 class RequestReader:
@@ -372,21 +379,28 @@ def main():
                     break
                 if not line:
                     continue
+                closing = False
                 try:
                     request = json.loads(line.decode('utf-8'))
                     if not isinstance(request, dict) or set(request) != {'action'} or not isinstance(request['action'], str):
                         raise ValueError('Invalid action request')
                     action = request['action']
                     if action == 'close':
-                        break
-                    if action not in actions:
-                        raise ValueError('Unknown stock trial action')
-                    response = {'ok': True, 'result': actions[action]()}
+                        closing = True
+                        response = {'ok': True, 'result': session.close()}
+                    else:
+                        if action not in actions:
+                            raise ValueError('Unknown stock trial action')
+                        response = {'ok': True, 'result': actions[action]()}
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     response = {'ok': False, 'error': 'Invalid nonblank JSON request'}
                 except Exception as error:
                     response = {'ok': False, 'error': type(error).__name__ + ': ' + str(error)}
                 print(json.dumps(response), flush=True)
+                if closing:
+                    if not response['ok']:
+                        raise SystemExit(1)
+                    break
         finally:
             session.cleanup()
     finally:
