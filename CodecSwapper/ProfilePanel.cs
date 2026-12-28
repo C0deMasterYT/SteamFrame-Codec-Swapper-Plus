@@ -8,12 +8,14 @@ public sealed record DisplayView(bool Hud, bool Right, bool AutoShow, bool Recor
     bool? Sharpen, int? Strength, bool? Graphs, bool? Qos, string Output);
 
 public sealed record ProfileView(StreamCodec Active, StreamCodec Selected, StreamProfile Profile, StreamProfile Saved,
-    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width, int? PendingWidth = null, bool? LinksAllowed = null, DisplayView? Display = null)
+    bool Busy, bool Av1Available, bool Blocked, int? DriverCap, string Notice, int Width, int? PendingWidth = null, bool? LinksAllowed = null, DisplayView? Display = null, bool LiveBandwidth = false)
 {
     public bool EncoderChanged => Profile.RateControl != Saved.RateControl || Profile.Preset != Saved.Preset ||
         Profile.VbvFrames != Saved.VbvFrames || Profile.MultiPass != Saved.MultiPass;
     public bool LinksChanged => Profile.MultipleLinks.HasValue && Profile.MultipleLinks != Saved.MultipleLinks;
-    public bool FullRestart => Active == StreamCodec.Av1 || Selected == StreamCodec.Av1;
+    public bool LiveAv1Rate => LiveBandwidth && Active == StreamCodec.Av1 && Selected == Active &&
+        !PendingWidth.HasValue && Profile == (Saved with { ManualMbps = Profile.ManualMbps, Automatic = Profile.Automatic });
+    public bool FullRestart => (Active == StreamCodec.Av1 || Selected == StreamCodec.Av1) && !LiveAv1Rate;
     public bool Restart => PendingWidth.HasValue || FullRestart || Selected != Active || LinksChanged || (EncoderChanged && (Selected == StreamCodec.H264 || Profile.Automatic));
     public bool CanApply => !Busy && !Blocked && Profile.Valid && (Selected != StreamCodec.Av1 || Av1Available) &&
         (PendingWidth.HasValue || Selected != Active || Profile != Saved);
@@ -194,7 +196,7 @@ public static class ProfilePanel
             if (c.Enabled && r.Contains(pointer)) g.DrawRectangle(Pens.White, r);
             g.DrawString(c.Text, body, !c.Enabled ? muted : c.Active ? Brushes.Black : Brushes.White, r, centered);
         }
-        var info = av1 ? $"AV1 Main · 8-bit input · 90 Hz · 1024 × 4096 · encoder ceiling {p.Av1Budget} Mbps"
+        var info = av1 ? $"AV1 Main · 8-bit input · 90 Hz · 1024 × 4096 · limit {p.Av1Budget} Mbps"
             : v.Selected == StreamCodec.H264 ? "H.264 · 500 Mbps encoder ceiling · up to 1024 px per region"
             : "HEVC · Steam Link manages the connection. Encoder options require the Codec Swapper driver.";
         if (av1 && !v.Av1Available) info = "AV1 requires the stock 7.2 package. HEVC and H.264 remain available.";

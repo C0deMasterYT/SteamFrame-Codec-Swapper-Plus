@@ -69,7 +69,7 @@ try {
     New-Item -ItemType Directory -Path $lab, (Join-Path $lab 'Backend') | Out-Null
     Copy-Item -LiteralPath (Join-Path $source 'runtime') -Destination $lab -Recurse
     if (Test-Path -LiteralPath (Join-Path $source 'Assets')) { Copy-Item -LiteralPath (Join-Path $source 'Assets') -Destination $lab -Recurse }
-    foreach ($helper in @('session_supervisor.py', 'root_session.py', 'frame_cef_stdio.py', 'frame_cef_server.py', 'start_stream.js', 'stop_stream.js')) {
+    foreach ($helper in @('session_supervisor.py', 'link_slider.py', 'root_session.py', 'frame_cef_stdio.py', 'frame_cef_server.py', 'start_stream.js', 'stop_stream.js')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Frame\Codec\$helper") -Destination $lab
     }
     if ($BuildBackend -or $IncludeStock72AV1) {
@@ -134,7 +134,7 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $driverPackage 'bin\win64') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $lab 'Backend\SteamFrameH264Hook.dll') -Destination (Join-Path $driverPackage 'bin\win64\driver_steamframe.dll')
     Set-Content -LiteralPath (Join-Path $driverPackage 'driver.vrdrivermanifest') -Encoding ASCII -Value '{"alwaysActivate": true, "name": "steamframe", "directory": "", "resourceOnly": false, "hmd_presence": []}'
-    foreach ($file in @('CodecSwapper.exe', 'CodecLab\session_supervisor.py', 'CodecLab\runtime\python.exe', 'CodecLab\Backend\hook_control.exe', 'CodecLab\Backend\SteamFrameH264Hook.dll', 'Native\SteamFrameEncoderProbe.dll', 'Native\SteamFrameBenchmark.exe')) {
+    foreach ($file in @('CodecSwapper.exe', 'CodecLab\session_supervisor.py', 'CodecLab\link_slider.py', 'CodecLab\runtime\python.exe', 'CodecLab\Backend\hook_control.exe', 'CodecLab\Backend\SteamFrameH264Hook.dll', 'Native\SteamFrameEncoderProbe.dll', 'Native\SteamFrameBenchmark.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $file))) { throw "Package is incomplete: $file is missing." }
     }
     if ($IncludeExperimentalAV1 -or $IncludeStock72AV1) {

@@ -31,17 +31,23 @@ Use the fresh output directory printed by the script. The normal first slot is *
 | AV1 | Main profile at 90 Hz, 1024 × 4096, up to 480 Mbps, 8-bit input with 8-bit or 10-bit output. GOP length is 1–3 seconds. |
 | Encoder | VBR or CBR, NVENC P1–P7, 1–16 VBV frames, multipass off, quarter resolution or full resolution. Presets here describe NVENC quality and speed. |
 | Display & HUD | Live sharpening, strength, graphs, QoS, wrist placement side, visibility, automatic display, recording and counter reset. |
-| Apply and restart | The main action reflects the pending edits. AV1 session changes require a SteamVR restart and can close the active game. A stream restart briefly interrupts video. |
+| Apply and restart | The main action reflects the pending edits. Bitrate changes apply live in supported AV1 sessions. Starting AV1 or changing its encoder requires a SteamVR restart and can close the active game. A stream restart briefly interrupts video. |
 
 The desktop and SteamVR dashboard share the same draft. Choose **Later** to hold it until this app exits. Apply it before editing another codec. Password entry, setup, driver changes and recovery remain desktop actions. Existing Steam Link controls remain available in Valve's own UI. This package adds a dashboard tab without editing Valve's settings web files.
 
+## Built-in Steam Link slider
+
+With SteamVR closed, choose **Steam Link driver limits → Install 1,000 Mbps driver ceiling**. This also attempts to set the built-in manual slider to 25–500 Mbps. To change just the control, choose **Set Steam Link slider to 500 Mbps**. Only a recognized target slider with the original Auto condition is eligible. An unsupported or custom range stays intact. The desktop slider remains available independently.
+
+The installer checks the selected SteamVR installation's drivers/vrlink/resources/settings/settingsschema.vrsettings. It preserves formatting, comments, Auto and every other control. A content-specific backup stays beside the original. Use **Restore Steam Link slider** to undo this change separately from the driver. SteamVR updates may replace either file. If the schema changed after installation the helper refuses to overwrite it.
+
 ## Hardware checks before release
 
-1. Start with HEVC. Verify the tab works with the wrist HUD hidden. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
+1. Start with HEVC. Verify the tab works with the wrist HUD hidden. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
 2. With SteamVR closed, install the higher ceiling and verify the indicated limit. Test Auto on HEVC with a busy scene. Track actual encoder output, packet loss, frame holds and latency separately. A rate above 500 Mbps is possible only if Steam Link requests it and the full path can sustain it.
 3. Connect the dedicated dongle and Wi-Fi access point. Choose **Allow** and complete any restart. Check actual traffic or Steam Link diagnostics for each adapter. The displayed preference alone cannot prove simultaneous use. Compare one link at a time under the same scene load.
 4. Verify H.264 switching and width restoration. Change an encoder setting and cancel the restart. Confirm the running stream is unaffected. Repeat and confirm the restart.
-5. Test AV1 at 90 Hz, 480 Mbps and 10-bit output, then try Auto. Verify advancing frame and byte counts, 10-bit sequence depth, zero new encoder errors and stable headset presentation. Check gradients and high-motion textures. Confirm the session restores HEVC after close and after a failed start.
+5. Start AV1 at 90 Hz, 100 Mbps and 10-bit output. Raise it to 480 Mbps in Steam Link, then try Auto. Confirm that the same stream stays active. Verify advancing frame and byte counts, 10-bit sequence depth, zero new encoder errors and stable headset presentation. Check gradients and high-motion textures. Confirm the session restores HEVC after close and after a failed start.
 
 ## Recovery evidence
 

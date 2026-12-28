@@ -37,6 +37,8 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _av1TrialMenu = new("AV1");
     private readonly ToolStripMenuItem _stopAv1Trial = new("Restore HEVC…");
     private readonly ToolStripMenuItem _autoItem = new("Automatic bitrate");
+    private readonly ToolStripMenuItem _installSlider = new("Set Steam Link slider to 500 Mbps…");
+    private readonly ToolStripMenuItem _restoreSlider = new("Restore Steam Link slider…");
     private readonly ToolStripMenuItem _highCap = new("Install 1,000 Mbps driver ceiling…");
     private readonly MenuBitrateSlider _menuSlider;
     private readonly MenuWidthSlider _widthSlider;
@@ -143,6 +145,8 @@ public sealed partial class TrayApp : ApplicationContext
                 await RunAsync(EndAv1TrialAsync);
         };
         _autoItem.Click += (_, _) => ShowProfiles(ActiveCodec, CurrentProfile with { Automatic = !CurrentProfile.Automatic });
+        _installSlider.Click += async (_, _) => await RunAsync(() => ChangeLinkSliderAsync(false));
+        _restoreSlider.Click += async (_, _) => await RunAsync(() => ChangeLinkSliderAsync(true));
         _highCap.Click += async (_, _) => await RunAsync(InstallAutoCeilingAsync);
         _statsItem.Click += (_, _) => ToggleStats();
         _benchmarkItem.Click += (_, _) => ShowBenchmark();
@@ -159,8 +163,15 @@ public sealed partial class TrayApp : ApplicationContext
         _installPatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: true));
         _removePatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: false));
         _admin.Click += (_, _) => { if (Elevation.RestartElevated()) ExitApp(); };
-        _patchMenu.DropDownItems.AddRange([_patchState, new ToolStripSeparator(), _installPatch, _highCap, _removePatch, _admin]);
-        _patchMenu.DropDownOpening += async (_, _) => await RefreshPatchMenuAsync();
+        _patchMenu.DropDownItems.AddRange([_patchState, new ToolStripSeparator(), _installPatch, _highCap, _removePatch,
+            new ToolStripSeparator(), _installSlider, _restoreSlider, new ToolStripSeparator(), _admin]);
+        _patchMenu.DropDownOpening += async (_, _) =>
+        {
+            _installSlider.Enabled = _restoreSlider.Enabled = !_busy && !OpenVrSettings.IsRunning;
+            _installSlider.ToolTipText = _restoreSlider.ToolTipText = OpenVrSettings.IsRunning
+                ? "Close SteamVR to change the built-in controls." : "The driver ceiling is managed separately.";
+            await RefreshPatchMenuAsync();
+        };
         BuildDriverMenu();
         var hudMenu = BuildHudMenu();
         var setup = new ToolStripMenuItem("Frame connection…");
@@ -497,6 +508,36 @@ public sealed partial class TrayApp : ApplicationContext
         _controller.SavePassword(text);
     }
 
+    private async Task<string> RunLinkSliderAsync(bool restore)
+    {
+        EnsureNoAv1Trial();
+        if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR first.");
+        string lab = Path.Combine(AppContext.BaseDirectory, "CodecLab");
+        string python = Path.Combine(lab, "runtime", "python.exe");
+        string helper = Path.Combine(lab, "link_slider.py");
+        if (!File.Exists(python) || !File.Exists(helper))
+            throw new InvalidOperationException("Missing the Steam Link slider helper. Rebuild the full Codec Swapper package.");
+        var result = await new ProcessRunner().RunAsync(python,
+            ["-I", "-B", helper, restore ? "restore" : "install", _paths.SteamVrRoot], null,
+            TimeSpan.FromSeconds(30), CancellationToken.None);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Error)
+                ? "Could not verify the Steam Link slider." : result.Error.Trim());
+        return result.Output.Trim();
+    }
+
+    private async Task ChangeLinkSliderAsync(bool restore)
+    {
+        var action = restore ? "Restore the original Steam Link slider from its matching backup?" :
+            "Set the built-in Steam Link target slider to 25–500 Mbps? A verified backup will be kept.";
+        if (MessageBox.Show(action + " This leaves Auto and the installed driver ceiling unchanged.",
+            "Steam Link target bitrate", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var message = await RunLinkSliderAsync(restore);
+        TrayLog(message);
+        Balloon("Steam Link target bitrate", message, ToolTipIcon.Info);
+    }
+
     private async Task RefreshPatchMenuAsync()
     {
         try
@@ -509,7 +550,7 @@ public sealed partial class TrayApp : ApplicationContext
             _removePatch.Enabled = state.CanRestore;
             _installPatch.ToolTipText = _removePatch.ToolTipText = state.VrServerRunning ? "Close SteamVR first." : "";
         }
-        catch (Exception error) { _patchState.Text = "Could not check: " + error.Message; _installPatch.Enabled = _removePatch.Enabled = false; }
+        catch (Exception error) { _patchState.Text = "Could not check: " + error.Message; _installPatch.Enabled = _removePatch.Enabled = _highCap.Enabled = false; }
     }
 
     private async Task PatchAsync(bool install)

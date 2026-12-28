@@ -34,6 +34,27 @@ public sealed class ProfileTests
     }
 
     [Fact]
+    public void Live_AV1_applies_bitrate_only_and_requires_restart_for_encoder_or_link_edits()
+    {
+        var view = View(StreamCodec.Av1, new(327, VbvFrames: 1)) with { LiveBandwidth = true };
+        Assert.True(view.CanApply);
+        Assert.False(view.Restart);
+        Assert.True((view with { LiveBandwidth = false }).FullRestart);
+        var auto = view with { Profile = view.Profile with { Automatic = true } };
+        Assert.False(auto.Restart);
+        var values = LiveBitrate.LiveAv1Values(auto.Profile with { MultipleLinks = true });
+        Assert.Single(values);
+        Assert.Equal(true, values["automaticBandwidth"]);
+        var manual = LiveBitrate.LiveAv1Values(view.Profile);
+        Assert.Equal(327.0, manual["targetBandwidth"]);
+        Assert.Equal(327, manual["recommendedBandwidthMbit"]);
+        Assert.False(manual.ContainsKey("allowMultipleLinks"));
+        Assert.True((view with { Profile = view.Profile with { OutputDepth = 10 } }).FullRestart);
+        Assert.True((view with { Profile = view.Profile with { GopSeconds = 2 } }).FullRestart);
+        Assert.True((view with { Profile = view.Profile with { MultipleLinks = true } }).FullRestart);
+    }
+
+    [Fact]
     public async Task Auto_observations_never_change_the_saved_manual_target()
     {
         var prefs = new FramePreferences { CodecTargetMbps = 327, AutomaticBandwidth = true };

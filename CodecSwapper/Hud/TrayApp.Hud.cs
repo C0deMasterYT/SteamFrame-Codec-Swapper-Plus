@@ -161,6 +161,21 @@ public sealed partial class TrayApp
                 _linksAllowed = live.MultipleLinks;
                 _liveAuto = live.Automatic;
                 _liveAutoUntil = Environment.TickCount64 + 4500;
+                if (_av1Status.LiveBandwidth && !_av1Status.Stale && !_av1Status.Orphaned &&
+                    Environment.TickCount64 >= _followAfter && _av1Trial.ReadStatus() is { Live: true, LiveBandwidth: true } owner &&
+                    owner.OwnerPid == _av1Status.OwnerPid && owner.OwnerCreatedEpoch == _av1Status.OwnerCreatedEpoch)
+                {
+                    var saved = _preferences.Profile(StreamCodec.Av1);
+                    var observed = saved with { Automatic = live.Automatic };
+                    if (!live.Automatic && live.Target is >= 25 and <= 500)
+                        observed = observed with { ManualMbps = (int)Math.Round(live.Target) };
+                    if (observed != saved)
+                    {
+                        _preferences.StoreProfile(StreamCodec.Av1, observed);
+                        _av1Trial.Profile = observed;
+                        await _preferences.SaveAsync(AppData.SettingsPath);
+                    }
+                }
                 if (_display) await ReadDisplayAsync();
             }
             else _linksAllowed = _liveAuto = null;

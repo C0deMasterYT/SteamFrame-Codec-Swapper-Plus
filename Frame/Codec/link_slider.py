@@ -1,0 +1,161 @@
+"""Reversible edit of the Steam Link target slider in an installed SteamVR schema."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+SCHEMA = Path('drivers/vrlink/resources/settings/settingsschema.vrsettings')
+TARGET = '/settings/driver_vrlink/targetBandwidth'
+AUTO = '/settings/driver_vrlink/automaticBandwidth'
+MAX_SIZE = 2 * 1024 * 1024
+# Mask comments without moving any token or treating text inside a label as code.
+_TOKENS = re.compile(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*|/\*.*?\*/', re.S)
+_MAX = re.compile(rb'"max"\s*:\s*(350|500)(?:\.0+)?(?=\s*[,}])')
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('Duplicate Steam Link schema keys. No slider change made.')
+    return obj
+
+
+def _target(data):
+    found = []
+    def visit(node):
+        if isinstance(node, dict):
+            if node.get('name') == TARGET:
+                found.append(node)
+            for item in node.values():
+                visit(item)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+    visit(data)
+    if len(found) != 1:
+        raise ValueError('Expected exactly one Steam Link target bitrate control.')
+    return found[0]
+
+
+def _parse(raw):
+    if len(raw) > MAX_SIZE or not raw:
+        raise ValueError('Unexpected Steam Link schema size.')
+    masked = _TOKENS.sub(lambda m: m[0] if m[0].startswith(b'"') else b' ' * len(m[0]), raw)
+    # SteamVR also accepts trailing commas. A comma before a brace inside a
+    # quoted string must stay untouched.
+    masked = re.sub(rb'"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])',
+                    lambda m: b' ' if m[0] == b',' else m[0], masked)
+    def reject(_):
+        raise ValueError('Non-finite number in Steam Link schema.')
+    parsed = json.loads(masked.decode('utf-8-sig'), object_pairs_hook=_unique, parse_constant=reject)
+    slider = _target(parsed)
+    requires = slider.get('requires')
+    if (slider.get('control') != 'slider' or slider.get('min') != 25 or
+            slider.get('decimals', 0) != 0 or slider.get('step', 1) != 1 or
+            not isinstance(requires, dict) or requires.get(AUTO) is not False):
+        raise ValueError('Unknown Steam Link slider or Auto condition. No slider change made.')
+    if slider.get('max') not in (350, 500):
+        raise ValueError('A custom or unknown bitrate range is already present. No slider change made.')
+    return masked, parsed, slider
+
+
+def plan(raw, restore=False):
+    """Return the desired file, or the same bytes if already at the requested value."""
+    masked, expected, slider = _parse(raw)
+    desired = 350 if restore else 500
+    if slider['max'] == desired:
+        return raw
+    previous = int(slider['max'])
+    slider['max'] = desired
+    # Locate the exact numeric token by comparing the decoded document.
+    # Rewriting the entire JSON would lose comments, formatting and BOM.
+    matches = [m for m in _MAX.finditer(masked) if int(m[1]) == previous]
+    if len(matches) > 64:
+        raise ValueError('Too many candidate slider limits.')
+    for match in matches:
+        start, end = match.span(1)
+        changed = raw[:start] + str(desired).encode('ascii') + raw[end:]
+        if _parse(changed)[1] == expected:
+            return changed
+    raise ValueError('Could not isolate the Steam Link target slider maximum.')
+
+
+def _read(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or info.st_size > MAX_SIZE):
+        raise ValueError('Invalid Steam Link settings file or backup.')
+    with path.open('rb') as stream:
+        return stream.read(MAX_SIZE + 1)
+
+
+def _stopped():
+    # The tray checks before launch. Recheck at the actual file replacement.
+    if sys.platform != 'win32':
+        raise RuntimeError('This operation requires Windows.')
+    tool = Path(os.environ['SystemRoot']) / 'System32/tasklist.exe'
+    result = subprocess.run([str(tool), '/FO', 'CSV', '/NH'], capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=8)
+    if result.returncode or not result.stdout.strip().startswith(b'"'):
+        raise RuntimeError('Cannot verify that SteamVR is closed.')
+    if re.search(rb'^"(?:vrserver|vrmonitor|vrcompositor)\.exe",', result.stdout, re.I | re.M):
+        raise RuntimeError('Close SteamVR before changing its slider.')
+
+
+def _write_new(path, data):
+    with path.open('xb') as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def change(root, restore, stopped=_stopped):
+    stopped()
+    root = Path(root).resolve(strict=True)
+    schema = root / SCHEMA
+    if schema.resolve(strict=True) != schema:
+        raise ValueError('Unexpected redirect in the SteamVR settings path.')
+    before = _read(schema)
+    after = plan(before, restore)
+    if before == after:
+        return 'The Steam Link slider already has the requested range.'
+    original = after if restore else before
+    backup = schema.with_name(schema.name + '.codecswapper-' + hashlib.sha256(original).hexdigest() + '.bak')
+    if not restore and not backup.exists():
+        _write_new(backup, original)
+    if not backup.exists() or _read(backup) != original:
+        raise ValueError('No matching verified original. The Steam Link slider was left unchanged.')
+    # The backup must reproduce this exact version, including any unrelated bytes.
+    if plan(original) != (before if restore else after):
+        raise ValueError('Steam Link slider verification failed.')
+    with tempfile.TemporaryDirectory(prefix='.slider-', dir=schema.parent) as stage:
+        candidate = Path(stage) / 'settingsschema.vrsettings'
+        _write_new(candidate, after)
+        if _read(candidate) != after:
+            raise OSError('Failed to stage the Steam Link slider.')
+        stopped()
+        if _read(schema) != before or _read(backup) != original:
+            raise RuntimeError('SteamVR settings changed during the operation. No slider change made.')
+        os.replace(candidate, schema)
+        if _read(schema) != after:
+            raise RuntimeError('Unable to verify the new slider. Inspect the settings and retained backup.')
+    return ('Restored the original Steam Link slider.' if restore else
+            'Steam Link manual slider set to 25-500 Mbps. Auto is unchanged.')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3 or sys.argv[1] not in ('install', 'restore'):
+        sys.exit('Expected install or restore and the SteamVR directory.')
+    try:
+        print(change(sys.argv[2], sys.argv[1] == 'restore'))
+    except FileNotFoundError:
+        sys.exit('Steam Link settings schema not found. Check the SteamVR installation.')
+    except PermissionError:
+        sys.exit('Windows denied access to the Steam Link settings folder.')
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        sys.exit(str(error))

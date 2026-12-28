@@ -139,7 +139,11 @@ def stream_options(config):
   raise ValueError('Invalid automatic bandwidth or Multi-link option')
  if type(manual) is not int or not 25<=manual<=500:
   raise ValueError('Manual bitrate must be between 25 and 500 Mbps')
- if config['target_mbps']!=(AV1_MAX_MBPS if auto else min(manual,AV1_MAX_MBPS)):
+ # An integrated session follows the live Steam Link request in either mode.
+ # Do not permanently clamp it to whatever the slider said at startup.
+ live=config.get('live_bandwidth',False)
+ if type(live) is not bool:raise ValueError('Invalid live bandwidth flag')
+ if config['target_mbps']!=(AV1_MAX_MBPS if live or auto else min(manual,AV1_MAX_MBPS)):
   raise ValueError('Encoder budget and stream policy disagree')
  return auto,links,manual
 
@@ -198,9 +202,9 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'profiles-stock72-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'profiles-stock72-v2','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'output_bit_depth':self.output_bit_depth,'stream_pid':0,'maximum_h264_mbps':500}
-  self.status.update(automatic_bandwidth=self.stream_options[0],allow_multiple_links=self.stream_options[1],
+  self.status.update(live_bandwidth=self.stock72 and config.get('live_bandwidth',False),automatic_bandwidth=self.stream_options[0],allow_multiple_links=self.stream_options[1],
    manual_mbps=self.stream_options[2],encoder_options=self.encoder_options)
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'

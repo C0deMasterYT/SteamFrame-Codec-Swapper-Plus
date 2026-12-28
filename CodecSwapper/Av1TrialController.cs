@@ -14,7 +14,8 @@ internal sealed class Av1TrialController
     public const int Stock72MaxTargetMbps = 480;
     public StreamProfile Profile { get; set; } = StreamProfile.Default(StreamCodec.Av1);
     public int TrialOutputDepth => UsesStock72 ? Profile.OutputDepth : 8;
-    public int TrialTargetMbps => UsesStock72 ? Profile.Av1Budget : TargetMbps;
+    // The session ceiling must survive a later raise of Steam Link's live manual target.
+    public int TrialTargetMbps => UsesStock72 ? Stock72MaxTargetMbps : TargetMbps;
     public const int Fps = 120;
     public bool UsesStock72 => File.Exists(Path.Combine(_packageDirectory, "root_stock72.py"));
     public int TrialFps => UsesStock72 ? 90 : Fps;
@@ -96,7 +97,9 @@ internal sealed class Av1TrialController
                     ? message + " The AV1 service exited before confirming restoration. Do not start another trial until the Frame is checked and HEVC is restored."
                     : message;
             return new(state, codec, detail, pid, created, target, fps,
-                Live: !closed && ownerAlive, Orphaned: orphaned, Stale: stale);
+                Live: !closed && ownerAlive, Orphaned: orphaned, Stale: stale,
+                LiveBandwidth: UsesStock72 && state == "ready" && codec == "AV1" && target == Stock72MaxTargetMbps &&
+                    root.TryGetProperty("live_bandwidth", out var dynamicRate) && dynamicRate.ValueKind == JsonValueKind.True);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
                                       InvalidOperationException or InvalidDataException or KeyNotFoundException or FormatException or System.ComponentModel.Win32Exception)
@@ -187,6 +190,7 @@ internal sealed class Av1TrialController
                 ssh_key = Path.GetFullPath(preferences.SshKey),
                 ssh_known_hosts = Path.GetFullPath(preferences.SshKnownHosts),
                 target_mbps = TrialTargetMbps,
+                live_bandwidth = UsesStock72,
                 automatic_bandwidth = profile.Automatic,
                 manual_mbps = profile.ManualMbps,
                 allow_multiple_links = profile.MultipleLinks,
@@ -345,7 +349,7 @@ internal sealed class Av1TrialController
 
 internal sealed record Av1TrialSnapshot(
     string State, string ActiveCodec, string Message, int OwnerPid, double OwnerCreatedEpoch,
-    int TargetMbps, int Fps, bool Live, bool Orphaned, bool Stale)
+    int TargetMbps, int Fps, bool Live, bool Orphaned, bool Stale, bool LiveBandwidth = false)
 {
     public bool Busy => Live && State is "starting" or "switching";
     public static Av1TrialSnapshot NotStarted { get; } =

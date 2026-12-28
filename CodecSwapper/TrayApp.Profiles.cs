@@ -39,7 +39,7 @@ public sealed partial class TrayApp
         var notice = blocked ? _av1Status.Message : _profileNotice;
         return new(ActiveCodec, selected, draft, saved, _busy || _av1Status.Busy,
             _av1Trial.UsesStock72 && _av1Trial.IsPackaged(out _), blocked, _driverLimit, notice,
-            ActiveCodec == StreamCodec.H264 ? Math.Min(_hudWidth, StreamWidth.H264Limit) : _hudWidth, _pendingWidth, _linksAllowed, _display ? DisplayState() : null);
+            ActiveCodec == StreamCodec.H264 ? Math.Min(_hudWidth, StreamWidth.H264Limit) : _hudWidth, _pendingWidth, _linksAllowed, _display ? DisplayState() : null, _av1Status.LiveBandwidth);
     }
 
     private Task<EncoderSnapshot> ReadStreamOutputAsync()
@@ -63,7 +63,7 @@ public sealed partial class TrayApp
         if (state.InstalledCapMbps == 1000) return;
         if (!state.CanApply && !state.CanRestore) throw new InvalidOperationException(state.Message);
         if (MessageBox.Show("Allow Steam Link to request up to 1,000 Mbps? This changes both driver ceilings. " +
-            "Manual controls still stop at 500 Mbps. AV1 stays at 480 Mbps and H.264 at 500 Mbps. " +
+            "This also sets the built-in Steam Link slider to 25–500 Mbps on recognized layouts. AV1 stays at 480 Mbps and H.264 at 500 Mbps. " +
             "Actual rates depend on the encoder and link. An existing 500 Mbps override will be restored first. " +
             "The original driver backup is retained.", "Steam Link driver limits", MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -71,7 +71,19 @@ public sealed partial class TrayApp
         var result = await new BitratePatcher().ApplyAutoAsync(_paths.Driver);
         _driverLimit = result.InstalledCapMbps;
         if (_driverLimit != 1000 || !result.CanRestore) throw new InvalidOperationException(result.Message);
-        Balloon("Steam Link driver limits", result.Message, ToolTipIcon.Info);
+        try
+        {
+            var slider = await RunLinkSliderAsync(restore: false);
+            TrayLog(result.Message + " " + slider);
+            Balloon("1,000 Mbps driver ceiling installed", slider, ToolTipIcon.Info);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            var warning = "The 1,000 Mbps driver ceiling is installed. The built-in slider could not be verified. " +
+                error.Message + " You can still use the 500 Mbps slider in Codec Swapper.";
+            TrayLog(warning);
+            MessageBox.Show(warning, "Steam Link slider", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private async Task RefreshStreamAsync()
@@ -234,7 +246,17 @@ public sealed partial class TrayApp
         _latest = null;
         try
         {
-            if (selected == StreamCodec.Av1)
+            if (view.LiveAv1Rate)
+            {
+                if (!before.LiveBandwidth || before.OwnerPid != _av1Status.OwnerPid ||
+                    before.OwnerCreatedEpoch != _av1Status.OwnerCreatedEpoch)
+                    throw new InvalidOperationException("AV1 session changed. Review the new stream before applying.");
+                await Task.Run(() => OpenVrSettings.Apply(_paths, LiveBitrate.LiveAv1Values(next)));
+                _av1Trial.Profile = next;
+                _profileNotice = next.Automatic ? "Steam Link is adapting the bitrate." :
+                    $"Steam Link target {next.ManualMbps} Mbps. AV1 limit {next.Av1Budget} Mbps.";
+            }
+            else if (selected == StreamCodec.Av1)
             {
                 if (!_av1Trial.IsPackaged(out var why)) throw new InvalidOperationException(why);
                 if (!_av1Trial.UsesStock72 || !_setup.IsConfigured() || _preferences.SshHost != "10.35.78.1")

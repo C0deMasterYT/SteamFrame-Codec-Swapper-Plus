@@ -113,6 +113,20 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
         else WriteValues(paths.Config, values, checkRunning: true);
     });
 
+    public static Dictionary<string, object?> LiveAv1Values(StreamProfile profile)
+    {
+        // Never write link policy, layout or the remembered number during Auto.
+        if (!profile.Valid) throw new ArgumentOutOfRangeException(nameof(profile));
+        var values = new Dictionary<string, object?>();
+        if (!profile.Automatic)
+        {
+            values["targetBandwidth"] = (double)profile.ManualMbps;
+            values["recommendedBandwidthMbit"] = profile.ManualMbps;
+        }
+        values["automaticBandwidth"] = profile.Automatic;
+        return values;
+    }
+
     public static Dictionary<string, object?> PolicyValues(StreamProfile profile)
     {
         if (!profile.Valid) throw new ArgumentOutOfRangeException(nameof(profile));

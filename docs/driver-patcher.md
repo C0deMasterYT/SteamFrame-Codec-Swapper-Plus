@@ -9,7 +9,7 @@ The supported Steam Link driver layouts have two bitrate ceilings, 232 Mbps with
 3. Choose the 500 Mbps or 1,000 Mbps option. The higher ceiling requires explicit confirmation. An existing verified 500 Mbps override is restored before the upgrade.
 4. To undo the override, close SteamVR and choose **Remove patch**. Recheck the driver after SteamVR updates.
 
-Selecting Auto alone never installs the higher ceiling. Manual stays at 25–500 Mbps. See the [profile guide](stream-profiles.md) for encoder limits.
+The 1,000 Mbps installer also attempts to extend the built-in Steam Link slider. **Restore Steam Link slider** reverses only the slider change. Selecting Auto alone never installs the higher ceiling. Manual stays at 25–500 Mbps. See the [profile guide](stream-profiles.md) for encoder limits.
 
 ## What changes
 

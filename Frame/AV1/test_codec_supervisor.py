@@ -207,6 +207,22 @@ class HostSettingsTests(unittest.TestCase):
    self.assertFalse(self.driver()['automaticBandwidth'])
    x.save_host_settings('HEVC',480,90)
    self.assertEqual(self.driver(),self.user)
+ def test_live_manual_does_not_become_a_permanent_av1_ceiling(self):
+  for initial in (25,100,323,480,500):
+   options=service.stream_options(dict(live_bandwidth=True,target_mbps=480,manual_mbps=initial))
+   values=service.codec_host_values('AV1',480,{},True,*options)
+   self.assertEqual(values['targetBandwidth'],initial)
+   self.assertEqual(values['recommendedBandwidthMbit'],initial)
+   self.assertFalse(values['automaticBandwidth'])
+   self.assertNotIn('allowMultipleLinks',values)
+  for bad in [dict(target_mbps=100,live_bandwidth=True),dict(target_mbps=480,live_bandwidth=1)]:
+   with self.assertRaises(ValueError):service.stream_options(dict(manual_mbps=100,**bad))
+ def test_live_auto_keeps_numeric_settings_out_of_the_session(self):
+  options=service.stream_options(dict(live_bandwidth=True,automatic_bandwidth=True,target_mbps=480,manual_mbps=25))
+  values=service.codec_host_values('AV1',480,{},True,*options)
+  self.assertTrue(values['automaticBandwidth'])
+  self.assertNotIn('targetBandwidth',values)
+  self.assertNotIn('recommendedBandwidthMbit',values)
  def test_invalid_profiles_refused(self):
   for bad in [dict(preset=8),dict(vbv_frames=True),dict(multipass=3),dict(cbr=-1)]:
    with self.assertRaises(ValueError):service.encoder_options(bad)
