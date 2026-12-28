@@ -58,7 +58,7 @@ The P010 test submits genuine 10-bit input pixels and requests 10-bit AV1 output
 
 ## Experimental SteamVR bridge
 
-The legacy bridge translates the audited SDK 11.1 caller structures to NVENC 12.1 and uses a separate encoder session. It is intentionally isolated because the production helper uses different structure sizes and QP-map offsets. Its current configuration remains 8-bit AV1 Main. The bridge and local GPU tests do not make AV1 Main10 a supported live Frame stream.
+The legacy bridge translates the audited SDK 11.1 caller structures to NVENC 12.1 and uses a separate encoder session. It is intentionally isolated because the production helper uses different structure sizes and QP-map offsets. It defaults to 8-bit AV1 Main. The stock 7.2 experiment can request 10-bit AV1 Main output from 8-bit SteamVR input; this does not establish native 10-bit input or presentation.
 
 The Frame-side decoder/client work is not automatically installed by this backend. Do not replace Frame kernel modules or client files based only on a successful PC encode. A real headset trial needs a matching Frame build, explicit rollback, exact decoder/client negotiation, 10-bit capture/format tests, and sustained stream/presentation validation.
 
@@ -86,15 +86,30 @@ This sends 300 unpaced frames, with the same HEVC hint isolation and actual bitr
 ## Known constraints
 
 - The backend's average/peak budget and AV1 level are validated independently; the configured target is not a guaranteed delivered bitrate.
-- The packed Steam Frame trial profile currently remains limited to the experimentally validated 8-bit route.
+- The known-good packed Steam Frame trial profile is 8-bit; 10-bit output remains experimental.
 - The existing SteamVR patch is hash-pinned and still capped at 500 Mbps. No 1 Gbps patch is included.
 - AV1 quality-map translation from the legacy HEVC foveation map remains provisional; it is not a calibrated quality equivalence.
 - The direct P010/10-bit encoder path is not the same as end-to-end 10-bit Frame capture, decode, display or transport.
 
 See [the AV1 lab guide](../../docs/av1-lab.md) for the exact scope and test commands.
  
-### Stock72 bitrate ceiling A/B
+### Stock72 bitrate ceiling A/B (superseded by Level 6.1 bounds below)
 
 The tray's stock 7.2 AV1 menu now offers 100, 150 and 200 Mbps ceilings (200 selected on launch). Legacy AV1 still starts at 100 Mbps. Select 100 for the previously confirmed baseline. The 90 FPS, 1024x4096 profile, 1-second default GOP, 1-frame VBV policy and dynamic downward rate adjustment remain unchanged. The encoder identity must report the requested average and peak budgets before the service reports ready. The higher ceilings are experiments, not verified transport or decoder throughput.
 
 Before attempting 200 Mbps on the headset, run `legacy_gpu_test.exe async stock72 90 av1 1 200` (or substitute 150 or 100). This exercises the selected ceiling and reconfiguration at 80% of it; it is not a paced link test.
+
+### Stock 7.2 Level 6.1 and 10-bit output trial
+
+The stock decoder advertises AV1 Main through level 6.1. Its High-tier bitrate maximum is 480 Mbps (AV1 specification Annex A); 500 Mbps would require a higher level. The tray now defaults to the user-confirmed 200 Mbps / 8-bit / 90 Hz baseline. Select 300, 400 or 480 Mbps separately from 8/10-bit output. No higher bitrate is verified on the device yet. The legacy AV1 installation remains limited to 200 Mbps and 8-bit.
+
+The legacy bridge keeps SteamVR's 8-bit input allocation, preserves the HEVC-facing 10-bit cap suppression, checks the actual NVENC AV1 10-bit encode capability, sets input depth 8 and independently sets output depth 10. It rejects unexpected source formats for the 10-bit experiment, preserves the one-frame VBV, hint isolation, QP-map and GOP behavior, and records the depth actually signalled in Main-profile sequence OBUs without saving stream content. It does not create a native P010 source or promise a 10-bit display. Upsampling 8-bit input cannot recover lost source gradations.
+
+Run the GPU smoke test independently with SteamVR closed after building:
+
+```powershell
+.\artifacts\AV1Lab\backend\legacy_gpu_test.exe async stock72 90 av1 1 480 8
+.\artifacts\AV1Lab\backend\legacy_gpu_test.exe async stock72 90 av1 1 200 10
+```
+
+The latter should report input_bit_depth=8, output_bit_depth=10, bitstream_bit_depth=10. It writes a local IVF suitable for independent ffprobe inspection. These are unpaced synthetic tests, not proof of live transport. The live 10-bit trial also checks the stock capture capabilities and uses a read-only VIDIOC_G_FMT on a duplicated, verified VRLink decoder fd when accessible. A known 8-bit capture context waits for source change; an inaccessible context is labelled unverified rather than asserted to be 10-bit.

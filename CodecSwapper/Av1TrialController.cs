@@ -5,19 +5,27 @@ using SteamFrame.Core;
 namespace CodecSwapper;
 
 /// <summary>
-/// Controls the separately packaged, temporary AV1/8-bit Frame trial. It deliberately
+/// Controls the separately packaged, temporary AV1 Frame trial. It deliberately
 /// does not share the legacy H.264 supervisor's status files or request protocol.
 /// </summary>
 internal sealed class Av1TrialController
 {
     public const int TargetMbps = 100;
-    public const int Stock72MaxTargetMbps = 200;
-    private int _stock72TargetMbps = Stock72MaxTargetMbps;
+    public const int Stock72MaxTargetMbps = 480;
+    private int _stock72TargetMbps = 200; // verified baseline
+    private int _stock72OutputDepth = 8;
+    public int TrialOutputDepth => UsesStock72 ? _stock72OutputDepth : 8;
+    public void SelectStock72OutputDepth(int depth)
+    {
+        if (!UsesStock72 || depth is not (8 or 10))
+            throw new ArgumentOutOfRangeException(nameof(depth));
+        _stock72OutputDepth = depth;
+    }
     public int TrialTargetMbps => UsesStock72 ? _stock72TargetMbps : TargetMbps;
 
     public void SelectStock72TargetMbps(int target)
     {
-        if (!UsesStock72 || target is not (100 or 150 or Stock72MaxTargetMbps))
+        if (!UsesStock72 || target is not (100 or 150 or 200 or 300 or 400 or Stock72MaxTargetMbps))
             throw new ArgumentOutOfRangeException(nameof(target));
         _stock72TargetMbps = target;
     }
@@ -145,6 +153,7 @@ internal sealed class Av1TrialController
                 ssh_key = Path.GetFullPath(preferences.SshKey),
                 ssh_known_hosts = Path.GetFullPath(preferences.SshKnownHosts),
                 target_mbps = TrialTargetMbps,
+                output_bit_depth = TrialOutputDepth,
                 fps = TrialFps
             };
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(config), cancellationToken)
@@ -300,6 +309,7 @@ internal sealed record Av1TrialSnapshot(
         new("not-started", "Unknown", "No AV1 trial has been started.", 0, 0,
             Av1TrialController.TargetMbps, Av1TrialController.Fps, false, false, false);
 }
+
 
 
 

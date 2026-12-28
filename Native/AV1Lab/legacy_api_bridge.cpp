@@ -9,6 +9,7 @@
 #include "nvEncodeAPI12.h"
 #include "legacy_api_bridge.h"
 #include "legacy_picture.h"
+#include "av1_sequence_depth.h"
 
 namespace {
 constexpr uint32_t old_common=0x7101000b,old_table=0x7102000b;
@@ -30,9 +31,10 @@ bool requested_fixed=false;
 uint32_t requested_fps=120;
 uint32_t requested_gop_seconds=1;
 uint32_t requested_codec=1;
+uint32_t requested_output_depth=8;
 bool valid_budget(uint32_t average,uint32_t peak){
- const uint32_t average_limit=requested_codec==2?500000000u:200000000u;
- const uint32_t peak_limit=requested_codec==2?500000000u:230000000u;
+ const uint32_t average_limit=requested_codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
+ const uint32_t peak_limit=requested_codec==2?500000000u:AV1_LEVEL61_HIGH_MAX_BPS;
  return average>=1000000&&average<=average_limit&&peak>=average&&peak<=peak_limit;
 }
 GUID codec_guid(){return requested_codec==2?NV_ENC_CODEC_H264_GUID:NV_ENC_CODEC_AV1_GUID;}
@@ -176,8 +178,8 @@ bool configure(void* encoder,const NV_ENC_INITIALIZE_PARAMS& source,NV_ENC_INITI
   h264.sliceMode=3;h264.sliceModeData=1;
  }else{
   auto& av1=config.encodeCodecConfig.av1Config;
-  av1.level=17;av1.tier=NV_ENC_TIER_AV1_1;av1.idrPeriod=config.gopLength;
-  av1.repeatSeqHdr=1;av1.enableBitstreamPadding=0;av1.pixelBitDepthMinus8=av1.inputPixelBitDepthMinus8=0;
+  av1.level=NV_ENC_LEVEL_AV1_61;av1.tier=NV_ENC_TIER_AV1_1;av1.idrPeriod=config.gopLength;
+  av1.repeatSeqHdr=1;av1.enableBitstreamPadding=0;av1.inputPixelBitDepthMinus8=0;av1.pixelBitDepthMinus8=requested_output_depth-8;
  }
  return true;
 }
@@ -188,6 +190,14 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
   stats.source_fps_num=source->frameRateNum;stats.source_fps_den=source->frameRateDen;
   stats.source_async=source->enableEncodeAsync;stats.source_external_me_hints=source->enableExternalMEHints;}
  NV_ENC_INITIALIZE_PARAMS copy{};NV_ENC_CONFIG config{};
+ if(requested_codec==1&&requested_output_depth==10){
+  NV_ENC_CAPS_PARAM capability{};capability.version=NV_ENC_CAPS_PARAM_VER;capability.capsToQuery=NV_ENC_CAPS_SUPPORT_10BIT_ENCODE;int supported=0;
+  if(!api.nvEncGetEncodeCaps||api.nvEncGetEncodeCaps(encoder,NV_ENC_CODEC_AV1_GUID,&capability,&supported)!=NV_ENC_SUCCESS||!supported){
+   std::lock_guard<std::mutex> lock(mutex);stats.initialize_status=NV_ENC_ERR_UNSUPPORTED_PARAM;
+   strcpy_s(stats.initialize_error,"AV1 10-bit encode capability unavailable");
+   failure_locked(encoder,"bridge_initialize",NV_ENC_ERR_UNSUPPORTED_PARAM,stats.initialize_error);return NV_ENC_ERR_UNSUPPORTED_PARAM;
+  }
+ }
  if(!configure(encoder,*source,copy,config)){
   std::lock_guard<std::mutex> lock(mutex);stats.initialize_status=NV_ENC_ERR_INVALID_PARAM;
   strcpy_s(stats.initialize_error,"Source layout/rate/dimensions or paired-codec preset rejected");
@@ -203,6 +213,7 @@ NVENCSTATUS NVENCAPI initialize(void* encoder,NV_ENC_INITIALIZE_PARAMS* source){
   if(status==NV_ENC_SUCCESS){auto found=sessions.find(encoder);if(found==sessions.end())return NV_ENC_ERR_INVALID_ENCODERDEVICE;
    found->second.width=copy.encodeWidth;found->second.height=copy.encodeHeight;remember_config(found->second,copy,config);
    ++stats.initializes;stats.width=copy.encodeWidth;stats.height=copy.encodeHeight;
+   stats.input_bit_depth=8;stats.output_bit_depth=requested_codec==1?requested_output_depth:8;stats.bitstream_bit_depth=0;
    stats.average_bps=config.rcParams.averageBitRate;stats.peak_bps=config.rcParams.maxBitRate;}else failure_locked(encoder,"nvEncInitializeEncoder",status,stats.initialize_error);}
  return status;
 }
@@ -292,6 +303,12 @@ NVENCSTATUS NVENCAPI encode(void* encoder,NV_ENC_PIC_PARAMS* source){
  copy.bufferFmt=static_cast<NV_ENC_BUFFER_FORMAT>(view.buffer_format);copy.pictureStruct=static_cast<NV_ENC_PIC_STRUCT>(view.picture_structure);
  std::lock_guard<std::mutex> lock(mutex);
  ++stats.encodes;
+ if(!(view.flags&NV_ENC_PIC_FLAG_EOS)){
+  stats.last_source_buffer_format=view.buffer_format;
+  if(requested_codec==1&&requested_output_depth==10&&copy.bufferFmt!=NV_ENC_BUFFER_FORMAT_NV12&&copy.bufferFmt!=NV_ENC_BUFFER_FORMAT_ARGB&&copy.bufferFmt!=NV_ENC_BUFFER_FORMAT_ABGR){
+   ++stats.encode_errors;failure_locked(encoder,"bridge_encode",NV_ENC_ERR_UNSUPPORTED_PARAM,"10-bit experiment requires 8-bit NV12/ARGB/ABGR source",&view);return NV_ENC_ERR_UNSUPPORTED_PARAM;
+  }
+ }
  if(copy.encodePicFlags&NV_ENC_PIC_FLAG_FORCEIDR)++stats.picture_force_idr_requests;
  auto found=sessions.find(encoder);if(found==sessions.end()){++stats.encode_errors;failure_locked(encoder,"bridge_encode",NV_ENC_ERR_INVALID_ENCODERDEVICE,"Encoder session not found",&view);return NV_ENC_ERR_INVALID_ENCODERDEVICE;}
  if(view.hevc_delta_map&&!(view.flags&NV_ENC_PIC_FLAG_EOS)){
@@ -339,6 +356,7 @@ NVENCSTATUS NVENCAPI lock_output(void* encoder,NV_ENC_LOCK_BITSTREAM* source){
  {std::lock_guard<std::mutex> lock(mutex);stats.last_status=status;
   if(status==NV_ENC_SUCCESS){
    ++stats.locks;stats.bytes+=copy.bitstreamSizeInBytes;
+   if(requested_codec==1){const auto depth=av1_sequence::observe(copy.bitstreamBufferPtr,copy.bitstreamSizeInBytes);if(depth)stats.bitstream_bit_depth=depth;}
    stats.last_picture_type=copy.pictureType;stats.last_frame_avg_qp=copy.frameAvgQP;stats.last_frame_bytes=copy.bitstreamSizeInBytes;
    // Count successful bitstream locks tagged as intra/IDR; count locks,
    // not timestamps, so dropped input frames do not distort the interval.
@@ -397,7 +415,7 @@ extern "C" int AV1_CALL Av1ConfigureLegacyCodec(uint32_t codec){
  if(codec!=1&&codec!=2)return -1;
  std::lock_guard<std::mutex> lock(mutex);
  if(!sessions.empty())return -2;
- requested_codec=codec;return 0;
+ requested_codec=codec;requested_output_depth=8;return 0;
 }
 extern "C" int AV1_CALL Av1ConfigureLegacyGopSeconds(uint32_t seconds){
  std::lock_guard<std::mutex> lock(mutex);
@@ -405,15 +423,22 @@ extern "C" int AV1_CALL Av1ConfigureLegacyGopSeconds(uint32_t seconds){
  if(!sessions.empty())return -2;
  requested_gop_seconds=seconds;return 0;
 }
+extern "C" int AV1_CALL Av1ConfigureLegacyOutputDepth(uint32_t bit_depth){
+ std::lock_guard<std::mutex> lock(mutex);
+ if((bit_depth!=8&&bit_depth!=10)||(requested_codec!=1&&bit_depth!=8))return -1;
+ if(!sessions.empty())return -2;
+ requested_output_depth=bit_depth;return 0;
+}
 extern "C" int AV1_CALL Av1GetLegacyIdentity(Av1TrialIdentity* output){
  if(!output||output->size!=sizeof(Av1TrialIdentity)||output->version!=AV1_TRIAL_IDENTITY_VERSION)return -1;
  std::lock_guard<std::mutex> lock(mutex);
  const auto seconds=requested_codec==1?requested_gop_seconds:1;
- *output={sizeof(Av1TrialIdentity),AV1_TRIAL_IDENTITY_VERSION,requested_codec,requested_fps,requested_average,requested_peak,seconds,seconds*requested_fps};return 0;
+ *output={sizeof(Av1TrialIdentity),AV1_TRIAL_IDENTITY_VERSION,requested_codec,requested_fps,requested_average,requested_peak,seconds,seconds*requested_fps,8,requested_codec==1?requested_output_depth:8};return 0;
 }
 
 extern "C" int AV1_CALL Av1GetLegacyBridgeStats(Av1BridgeStats* output){
  if(!output||output->size!=sizeof(Av1BridgeStats)||output->version!=AV1_BRIDGE_STATS_VERSION)return -1;
  std::lock_guard<std::mutex> lock(mutex);*output=stats;return 0;
 }
+
 

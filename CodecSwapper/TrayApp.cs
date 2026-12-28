@@ -34,10 +34,11 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _status = new() { Enabled = false, AutoSize = false, Size = new Size(MenuBitrateSlider.MenuWidth, 24), TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripMenuItem _useH264 = new("H.264");
     private readonly ToolStripMenuItem _useDefault = new("Default (HEVC)");
-    private readonly ToolStripMenuItem _av1TrialMenu = new("Experimental AV1 (8-bit)");
+    private readonly ToolStripMenuItem _av1TrialMenu = new("Experimental AV1");
     private readonly ToolStripMenuItem _av1Status = new() { Enabled = false, AutoSize = false, Size = new Size(MenuBitrateSlider.MenuWidth, 42), TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripMenuItem _startAv1Trial = new("Start AV1");
     private readonly ToolStripMenuItem _av1BitrateMenu = new("Bitrate ceiling");
+    private readonly ToolStripMenuItem _av1DepthMenu = new("Output bit depth");
     private readonly ToolStripMenuItem _stopAv1Trial = new("Restore HEVC now");
     private readonly MenuBitrateSlider _menuSlider;
     private readonly MenuWidthSlider _widthSlider;
@@ -129,13 +130,19 @@ public sealed partial class TrayApp : ApplicationContext
         _startAv1Trial.Click += async (_, _) => await RunAsync(StartAv1TrialAsync);
         _stopAv1Trial.Click += async (_, _) => await RunAsync(EndAv1TrialAsync);
         _av1TrialMenu.DropDownOpening += (_, _) => RefreshAv1Menu();
-        foreach (var target in new[] { 100, 150, Av1TrialController.Stock72MaxTargetMbps })
+        foreach (var target in new[] { 100, 150, 200, 300, 400, Av1TrialController.Stock72MaxTargetMbps })
         {
             var item = new ToolStripMenuItem($"{target} Mbps") { Tag = target };
             item.Click += (_, _) => { _av1Trial.SelectStock72TargetMbps(target); RefreshAv1Menu(); };
             _av1BitrateMenu.DropDownItems.Add(item);
         }
-        _av1TrialMenu.DropDownItems.AddRange([_av1Status, new ToolStripSeparator(), _av1BitrateMenu, _startAv1Trial, _stopAv1Trial]);
+        foreach (var depth in new[] { 8, 10 })
+        {
+            var item = new ToolStripMenuItem(depth == 10 ? "10-bit output (experimental)" : "8-bit output") { Tag = depth };
+            item.Click += (_, _) => { _av1Trial.SelectStock72OutputDepth(depth); RefreshAv1Menu(); };
+            _av1DepthMenu.DropDownItems.Add(item);
+        }
+        _av1TrialMenu.DropDownItems.AddRange([_av1Status, new ToolStripSeparator(), _av1BitrateMenu, _av1DepthMenu, _startAv1Trial, _stopAv1Trial]);
         _statsItem.Click += (_, _) => ToggleStats();
         _benchmarkItem.Click += (_, _) => ShowBenchmark();
         _record.Click += (_, _) => ToggleRecording();
@@ -304,19 +311,19 @@ public sealed partial class TrayApp : ApplicationContext
     {
         var status = _av1Trial.ReadStatus();
         if (status.Live || status.Orphaned || status.Stale)
-            throw new InvalidOperationException("H.264 controls are unavailable during an AV1 trial. Restore HEVC from Experimental AV1 (8-bit) first. " + status.Message);
+            throw new InvalidOperationException("H.264 controls are unavailable during an AV1 trial. Restore HEVC from Experimental AV1 first. " + status.Message);
     }
 
     private void RefreshAv1Menu()
     {
         var status = _av1Trial.ReadStatus();
         var packaged = _av1Trial.IsPackaged(out var reason);
-        _startAv1Trial.Text = $"Start AV1 at {_av1Trial.TrialTargetMbps} Mbps / {_av1Trial.TrialFps} Hz";
+        _startAv1Trial.Text = $"Start AV1 {_av1Trial.TrialOutputDepth}-bit at {_av1Trial.TrialTargetMbps} Mbps / {_av1Trial.TrialFps} Hz";
         _av1Status.Text = packaged
             ? status.Live ? status.State + ": " + status.Message
                 : status.Orphaned || status.Stale ? "Needs inspection: " + status.Message
                 : status.State == "closed" ? "Closed: " + status.Message
-                : _av1Trial.UsesStock72 ? "Ready: stock 7.2 8-bit AV1 trial is packaged." : "Ready: exact-build 8-bit AV1 trial is packaged."
+                : _av1Trial.UsesStock72 ? "Ready: stock 7.2 AV1 trial is packaged." : "Ready: exact-build 8-bit AV1 trial is packaged."
             : "Unavailable: " + reason;
         var av1Conflict = status.Live || status.Orphaned || status.Stale;
         var conflict = _controller.Current.IsArmed || _preferences.KeepH264;
@@ -326,13 +333,18 @@ public sealed partial class TrayApp : ApplicationContext
         _av1BitrateMenu.Text = $"AV1 bitrate ceiling: {_av1Trial.TrialTargetMbps} Mbps";
         foreach (ToolStripMenuItem item in _av1BitrateMenu.DropDownItems)
             item.Checked = item.Tag is int target && target == _av1Trial.TrialTargetMbps;
+        _av1DepthMenu.Visible = _av1Trial.UsesStock72;
+        _av1DepthMenu.Enabled = _av1BitrateMenu.Enabled;
+        _av1DepthMenu.Text = $"AV1 output: {_av1Trial.TrialOutputDepth}-bit";
+        foreach (ToolStripMenuItem item in _av1DepthMenu.DropDownItems)
+            item.Checked = item.Tag is int depth && depth == _av1Trial.TrialOutputDepth;
         _stopAv1Trial.Enabled = status.Live && !status.Busy;
         var legacyReady = _controller.Current.State is not (TrayState.Arming or TrayState.Disarming);
         _useH264.Enabled = _useDefault.Enabled = legacyReady && !av1Conflict;
         _rateMenu.Enabled = _bitrateLabel.Enabled = _widthLabel.Enabled = !av1Conflict;
         _menuSlider.Enabled = _widthSlider.Enabled = !av1Conflict;
         _patchMenu.Enabled = _driverMenu.Enabled = _benchmarkItem.Enabled = !av1Conflict;
-        _av1TrialMenu.ToolTipText = "Temporary 8-bit AV1 trial; closes/restarts SteamVR and requires the exact tested Frame kernel/client.";
+        _av1TrialMenu.ToolTipText = "Temporary AV1 trial; closes/restarts SteamVR and requires the exact tested Frame kernel/client.";
     }
 
     private async Task StartAv1TrialAsync()
@@ -354,7 +366,7 @@ public sealed partial class TrayApp : ApplicationContext
             ? "It uses the stock qcom_iris decoder; no module or firmware changes. It temporarily bind-mounts a verified copy of the Frame VRLink client."
             : "It temporarily loads an exact-build AV1 decoder module in Frame RAM and bind-mounts a verified copy of the Frame VRLink client.";
         var answer = MessageBox.Show(
-            $"This is a temporary 8-bit AV1 research trial at up to {_av1Trial.TrialTargetMbps} Mbps / {_av1Trial.TrialFps} Hz. It will stop and restart SteamVR. {decoderNotice} It uses the dedicated dongle, not the 6 GHz router path. The helper restores the stock decoder, client and stream settings on exit; it does not install the module or change boot files.\n\nMain10 and 1 Gbps are NOT enabled. Continue?",
+            $"This is a temporary {_av1Trial.TrialOutputDepth}-bit AV1 research trial at up to {_av1Trial.TrialTargetMbps} Mbps / {_av1Trial.TrialFps} Hz. It will stop and restart SteamVR. {decoderNotice} It uses the dedicated dongle, not the 6 GHz router path. The helper restores the stock decoder, client and stream settings on exit; it does not install the module or change boot files.\n\n10-bit output uses the existing 8-bit SteamVR source; native 10-bit input and display are not verified. 1 Gbps is NOT enabled. Continue?",
             "Experimental AV1 trial", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2, 0);
         if (answer != DialogResult.Yes) return;
 
@@ -366,7 +378,7 @@ public sealed partial class TrayApp : ApplicationContext
             var probe = await _probe.GetSnapshotAsync();
             if (probe.Installed && !probe.PairedCodecTrialPresent) await _probe.StopAsync();
             var result = await _av1Trial.StartAsync(_preferences, _paths, password);
-            Balloon("AV1 trial connected", $"AV1 Main 8-bit trial connected with a {result.TargetMbps} Mbps ceiling / {result.Fps} Hz. Actual headset presentation still needs verification. Use Experimental AV1 > Restore HEVC now to end it.", ToolTipIcon.Info);
+            Balloon("AV1 trial connected", $"AV1 Main trial connected with a {result.TargetMbps} Mbps ceiling / {result.Fps} Hz. Actual headset presentation still needs verification. Use Experimental AV1 > Restore HEVC now to end it.", ToolTipIcon.Info);
             TrayLog("AV1 trial ready: " + result.Message);
         }
         finally { password = ""; RefreshAv1Menu(); }
@@ -709,6 +721,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     private static string Truncate(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
 }
+
 
 
 

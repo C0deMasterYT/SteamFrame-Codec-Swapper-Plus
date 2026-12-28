@@ -1,8 +1,9 @@
 """Fixed-action temporary VRLink bind mount on the stock 7.2 decoder.
 
 No module unload/load, driver unbind, firmware changes, installed-file writes,
-or arbitrary shell commands. Only the 8-bit paired AV1 path is exposed.
+or arbitrary shell commands. Read-only capture-format telemetry for 10-bit trials.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -142,6 +143,16 @@ def require_shared_decoder():
         raise RuntimeError('Stock decoder has not confirmed shared multiplanar memory-to-memory streaming')
 
 
+def query_video_format(fd, buffer_type):
+    import fcntl
+    # AArch64 struct v4l2_format is 208 bytes; multiplanar union starts at 8.
+    data = bytearray(208)
+    struct.pack_into('<I', data, 0, buffer_type)
+    fcntl.ioctl(fd, 0xc0d05604, data, True) # VIDIOC_G_FMT, read only
+    width, height, raw = struct.unpack_from('<II4s', data, 8)
+    return {'fourcc': raw.decode('ascii', errors='replace'), 'width': width, 'height': height}
+
+
 class Session:
     def __init__(self):
         self.directory = None
@@ -235,6 +246,54 @@ class Session:
         if "'AV01'" not in formats:
             raise RuntimeError('Stock decoder no longer advertises AV1')
         return {'bound': True, 'stock_driver_path': True, 'persistent_changes': False}
+
+    def capture_capabilities(self):
+        stock_guard()
+        formats = command(['v4l2-ctl', '-d', str(DECODER), '--list-formats'])
+        return {'capture_formats': re.findall(r"'([A-Z0-9]{4})'", formats)}
+
+    def capture_format(self):
+        # Query only the verified patched VRLink's decoder context, not a new
+        # V4L2 file handle (which would have unrelated default formats).
+        rdev, _ = stock_guard()
+        if not self.own_mount() or read_digest(CLIENT) != CLIENT_TRIAL_SHA:
+            raise RuntimeError('Expected the owned AV1 client mount')
+        if os.uname().machine != 'aarch64':
+            return {'contexts': [], 'query_error': 'Unsupported architecture'}
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        contexts = []
+        errors = set()
+        for process in self.patched_processes():
+            try:
+                pidfd = os.pidfd_open(int(process.name))
+                try:
+                    if file_identity(process / 'exe') != file_identity(self.source):
+                        continue
+                    for fd in (process / 'fd').iterdir():
+                        try:
+                            info = fd.stat()
+                            if not stat.S_ISCHR(info.st_mode) or info.st_rdev != rdev:
+                                continue
+                            # Linux AArch64 pidfd_getfd syscall 438.
+                            duplicate = libc.syscall(ctypes.c_long(438), ctypes.c_int(pidfd), ctypes.c_int(int(fd.name)), ctypes.c_uint(0))
+                            if duplicate < 0:
+                                errors.add('pidfd_getfd errno ' + str(ctypes.get_errno()))
+                                continue
+                            try:
+                                info = os.fstat(duplicate)
+                                if not stat.S_ISCHR(info.st_mode) or info.st_rdev != rdev:
+                                    continue
+                                contexts.append({'pid': int(process.name), 'capture': query_video_format(duplicate, 9), 'output': query_video_format(duplicate, 10)})
+                            finally:
+                                os.close(duplicate)
+                        except OSError as error:
+                            errors.add('decoder query errno ' + str(error.errno))
+                finally:
+                    os.close(pidfd)
+            except OSError as error:
+                errors.add('process query errno ' + str(error.errno))
+        return {'contexts': contexts, 'query_error': ', '.join(sorted(errors)) or None}
 
     def client_av1(self):
         self.load_av1()
@@ -375,7 +434,8 @@ def main():
         session = Session()
         actions = {'inventory': session.inventory, 'prepare': session.prepare,
                    'load-av1': session.load_av1, 'client-av1': session.client_av1,
-                   'client-stock': session.client_stock, 'rollback': session.rollback}
+                   'client-stock': session.client_stock, 'rollback': session.rollback,
+                   'capture-capabilities': session.capture_capabilities, 'capture-format': session.capture_format}
         def terminate(signum, frame):
             raise SystemExit(128 + signum)
         signal.signal(signal.SIGTERM, terminate)
@@ -420,6 +480,7 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 
 
 

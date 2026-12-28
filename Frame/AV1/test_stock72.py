@@ -10,6 +10,12 @@ from stock72 import root_stock72 as stock
 
 
 class Stock72Tests(unittest.TestCase):
+    def test_capture_capability_query_reports_formats_without_mutation(self):
+        session = stock.Session()
+        with patch.object(stock, 'stock_guard'), patch.object(stock, 'command', return_value="[0]: 'NV12'\n[1]: 'Q10C'\n[2]: 'P010'") as command:
+            self.assertEqual(session.capture_capabilities()['capture_formats'], ['NV12','Q10C','P010'])
+            command.assert_called_once_with(['v4l2-ctl','-d',str(stock.DECODER),'--list-formats'])
+
     def test_leftover_sudo_newline_and_buffered_request(self):
         reader = stock.RequestReader(7)
         chunk = b'\n\r\n {"action":"inventory"}\n{"action":"prepare"}\n'
@@ -277,6 +283,7 @@ class Stock72Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
 

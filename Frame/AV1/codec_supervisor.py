@@ -3,10 +3,11 @@
 Only exact-build temporary client mounts/decoder changes are supported. UI
 requests are fixed codec operations; this is not an arbitrary command broker.
 """
-import argparse,base64,ctypes as c,json,os,pathlib,queue,re,shlex,subprocess,sys,threading,time,uuid
+import argparse,base64,ctypes as c,json,os,pathlib,queue,re,shlex,subprocess,sys,threading,time,uuid,zlib
 
 MODES=('HEVC','AV1','H.264')
-AV1_MAX_MBPS=200
+AV1_MAX_MBPS=480
+LEGACY_AV1_MAX_MBPS=200
 # Stream settings a paired session changes. HEVC restores the values found before the session.
 HOST_KEYS=('targetBandwidth','recommendedBandwidthMbit','automaticBandwidth','allowMultipleLinks','automaticStreamFormatWidth','streamFormatWidth')
 SOFT_LIMIT=90*60
@@ -63,6 +64,10 @@ def av1_gop_seconds(raw,stock72):
  if not stock72:return 1
  if raw not in ('1','2','3'):raise ValueError('CODECSWAPPER_AV1_GOP_SECONDS must be 1, 2 or 3.')
  return int(raw)
+def validate_output_depth(raw,stock72):
+ if type(raw) is not int or raw not in (8,10) or (not stock72 and raw!=8):
+  raise ValueError('10-bit output is experimental and requires the stock 7.2 path.')
+ return raw
 def validate_mode(codec,target,fps):
  maximum=AV1_MAX_MBPS if codec=='AV1' else 500
  if codec not in MODES or type(target) is not int or not 25<=target<=maximum or type(fps) is not int or fps not in (90,120):
@@ -142,7 +147,9 @@ class Supervisor:
   self.backend=self.package/'Backend';self.config=config
   self.stock72=(self.package/'root_stock72.py').is_file()
   self.gop_seconds=av1_gop_seconds(os.environ.get('CODECSWAPPER_AV1_GOP_SECONDS','1'),self.stock72)
-  if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>AV1_MAX_MBPS):raise ValueError('Stock 7.2 trial requires AV1 at 90 Hz and at most 200 Mbps')
+  self.output_bit_depth=validate_output_depth(config.get('output_bit_depth',8),self.stock72)
+  if self.stock72 and (config['initial_codec']!='AV1' or config['fps']!=90 or config['target_mbps']>AV1_MAX_MBPS):raise ValueError('Stock 7.2 trial requires AV1 at 90 Hz and at most 480 Mbps')
+  if not self.stock72 and config['initial_codec']=='AV1' and config['target_mbps']>LEGACY_AV1_MAX_MBPS:raise ValueError('Legacy AV1 trial remains capped at 200 Mbps')
   for name in ('ssh_key','ssh_known_hosts'):
    path=pathlib.Path(config[name]);
    if not path.is_absolute() or not path.is_file():raise ValueError('Paired SSH files are unavailable')
@@ -160,8 +167,8 @@ class Supervisor:
   self.recovery_errors=[];self.root_exit_code=None
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-bitrate-200-v1','message':'Starting the paired codec session.','operation_id':'',
-   'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'stream_pid':0,'maximum_h264_mbps':500}
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'av1-level61-depth-v1','message':'Starting the paired codec session.','operation_id':'',
+   'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'gop_seconds':self.gop_seconds,'output_bit_depth':self.output_bit_depth,'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
   self.original_frame_rate=None
@@ -241,8 +248,8 @@ class Supervisor:
   if self.stock72:
    # Send the fixed audited helper as code to the authenticated root Python
    # process. No user-writable remote script or module is staged.
-   encoded=base64.b64encode((self.package/'root_stock72.py').read_bytes()).decode('ascii')
-   root_command="sudo -k -S -p '' /usr/bin/python3 -c "+shlex.quote("import base64;exec(base64.b64decode("+repr(encoded)+"))")
+   encoded=base64.b64encode(zlib.compress((self.package/'root_stock72.py').read_bytes(),9)).decode('ascii')
+   root_command="sudo -k -S -p '' /usr/bin/python3 -c "+shlex.quote("import base64,zlib;exec(zlib.decompress(base64.b64decode("+repr(encoded)+")))")
   else:
    self.command([self.ssh,*self.options,'steamos@10.35.78.1',
     'mkdir -p /tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate'])
@@ -355,7 +362,7 @@ class Supervisor:
     # requested ceiling after bad-link events, instead of pinning a rate the link cannot carry.
     p=subprocess.run([str(self.backend/'trial_control.exe'),str(pid),str(self.backend/'SteamFrameAV1Backend.dll'),
      'install',str(target*1000000),str(target*1000000),'0',str(fps),'1' if codec=='AV1' else '2',
-     str(getattr(self,'gop_seconds',1) if codec=='AV1' else 1)],
+     str(getattr(self,'gop_seconds',1) if codec=='AV1' else 1),str(getattr(self,'output_bit_depth',8) if codec=='AV1' else 8)],
      capture_output=True,text=True,timeout=12,creationflags=subprocess.CREATE_NO_WINDOW)
     if not p.returncode:self.pid=pid;self.watch=ProcessWatch(pid);return
     try:
@@ -398,7 +405,9 @@ class Supervisor:
   validate_mode(codec,target,fps)
   if getattr(self,'stock72',False):
    if codec=='H.264':raise RuntimeError('Stock 7.2 trial supports AV1 or stock HEVC only')
-   if codec=='AV1' and (fps!=90 or target>AV1_MAX_MBPS):raise RuntimeError('Stock 7.2 AV1 trial requires 90 Hz and at most 200 Mbps')
+   if codec=='AV1' and (fps!=90 or target>AV1_MAX_MBPS):raise RuntimeError('Stock 7.2 AV1 trial requires 90 Hz and at most 480 Mbps')
+  elif codec=='AV1' and target>LEGACY_AV1_MAX_MBPS:raise RuntimeError('Legacy AV1 trial remains capped at 200 Mbps')
+  depth=getattr(self,'output_bit_depth',8) if codec=='AV1' else 8
   self.update(state='switching',active_codec='Unknown',operation_id=operation_id,last_result=None,
    observed_display_hz=None,message='Reconnecting SteamVR and the Frame with matching codecs.')
   self.experimental=True
@@ -421,6 +430,11 @@ class Supervisor:
   self.phase='Frame codec activation'
   if codec=='AV1':
    if not self.action('load-av1').get('bound'):raise RuntimeError('AV1 hardware decoder did not bind.')
+   if depth==10:
+    self.phase='checking Frame 10-bit capture capabilities'
+    formats=self.action('capture-capabilities').get('capture_formats',[])
+    if not any(fmt in formats for fmt in ('P010','Q10C')):raise RuntimeError('Stock Iris does not advertise a 10-bit capture format.')
+    self.phase='Frame codec activation'
    if not self.action('client-av1').get('mounted'):raise RuntimeError('AV1 client activation failed.')
   elif codec=='H.264':
    if not self.action('client-h264').get('mounted'):raise RuntimeError('H.264 client activation failed.')
@@ -428,7 +442,7 @@ class Supervisor:
   self.phase='starting Frame stream';self.cef('start')
   self.phase='verifying hardware stream'
   deadline=time.monotonic()+20;ready=False
-  observation={'observed_epoch':time.time(),'codec':codec,'target_mbps':target,'fps':fps,'step':'inventory'}
+  observation={'observed_epoch':time.time(),'codec':codec,'target_mbps':target,'fps':fps,'output_bit_depth':depth,'step':'inventory'}
   try:
    while time.monotonic()<deadline:
     self.phase='verifying Frame decoder identity';observation['step']='inventory'
@@ -452,12 +466,34 @@ class Supervisor:
       raise RuntimeError('Installed encoder GOP does not match requested trial profile.')
      if stock72 and (identity.get('average_bps')!=target*1000000 or identity.get('peak_bps')!=target*1000000):
       raise RuntimeError('Installed encoder bitrate ceiling does not match requested trial profile.')
+     if stock72 and (identity.get('input_bit_depth')!=8 or identity.get('output_bit_depth')!=depth):
+      raise RuntimeError('Installed encoder bit depth does not match requested trial profile.')
+     if depth==10 and state.get('bitstream_bit_depth') not in (None,0,10):
+      raise RuntimeError('Encoded AV1 sequence is not 10-bit.')
      if state['initializes'] and state['locks'] and identity['codec']==codec and state['source_fps_num']==fps*state['source_fps_den']:
       self.phase='verifying continuing AV1 encoder output';observation['step']='continuing encoder output'
       before=state['locks'];time.sleep(.5)
-      if self.stats()['locks']>before:ready=True;break
+      continued=self.stats()
+      if continued['locks']>before:
+       if depth==10:
+        observation['encoder']=continued
+        self.check_encoder_errors(continued,codec,target,fps)
+        if continued.get('bitstream_bit_depth') not in (None,0,10):raise RuntimeError('Encoded AV1 sequence is not 10-bit.')
+        if continued.get('bitstream_bit_depth')!=10:
+         observation['step']='waiting for verified AV1 10-bit sequence'
+         time.sleep(.5);continue
+        self.phase='verifying Frame 10-bit capture';observation['step']='capture format'
+        capture=self.action('capture-format')
+        observation['capture_observation']=capture
+        contexts=[ctx for ctx in capture.get('contexts',[]) if ctx.get('output',{}).get('fourcc')=='AV01']
+        observation['capture_10bit_confirmed']=any(ctx.get('capture',{}).get('fourcc') in ('P010','Q10C') for ctx in contexts)
+        # Known 8-bit contexts may be awaiting a source-change event. If
+        # inspection is unavailable, allow visual inspection but label it.
+        if contexts and not observation['capture_10bit_confirmed']:
+         time.sleep(.5);continue
+       ready=True;break
     time.sleep(.5)
-   if not ready:raise RuntimeError('Matching hardware stream did not start.')
+   if not ready:raise RuntimeError('Matching hardware stream did not start or requested AV1 bit depth/capture was not confirmed.')
   except Exception as error:
    observation['error']=diagnostic_error(error)
    raise
@@ -474,10 +510,13 @@ class Supervisor:
    except (RuntimeError,OSError,ValueError,TypeError,AttributeError,subprocess.TimeoutExpired):pass
    message=f'AV1 encoder active at {fps} FPS; patched stock decoder client opened. '
    message+=f'Frame reports {observed_display_hz} Hz display refresh. ' if observed_display_hz is not None else 'Frame display refresh unverified. '
+   if depth==10:
+    message+='10-bit AV1 sequence confirmed; '+('10-bit Iris capture confirmed. ' if observation.get('capture_10bit_confirmed') else 'Iris capture format unverified. ')
+    message+='Source remains 8-bit. '
    message+='Verify headset output.'
   self.experimental=codec!='HEVC'
   self.update(state='ready',active_codec=codec,target_mbps=target,fps=fps,stream_pid=self.pid,
-   observed_display_hz=observed_display_hz,message=message,last_result={'ok':True},operation_id=operation_id)
+   observed_display_hz=observed_display_hz,output_bit_depth=depth,capture_10bit_confirmed=observation.get('capture_10bit_confirmed'),message=message,last_result={'ok':True},operation_id=operation_id)
  def recover_stock72(self,restart=True):
   errors=[]
   if self.experimental:
@@ -644,6 +683,7 @@ def main():
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+
 
 
 
