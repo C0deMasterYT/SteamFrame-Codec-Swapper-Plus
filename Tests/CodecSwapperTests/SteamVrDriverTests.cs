@@ -113,6 +113,32 @@ public sealed class SteamVrDriverTests : IDisposable
     }
 
     [Fact]
+    public void Automatic_exit_removes_our_driver_and_preserves_other_files_and_registrations()
+    {
+        var other = Path.Combine(_root, "other-driver");
+        Run(["adddriver", other]);
+        _driver.Install();
+        var keep = Path.Combine(Installed, "keep.txt");
+        File.WriteAllText(keep, "unrelated");
+        _driver.UnregisterForExit();
+        Assert.False(_driver.IsRegistered());
+        Assert.False(_driver.HasInstalledFiles);
+        Assert.Equal("unrelated", File.ReadAllText(keep));
+        Assert.Contains(JsonSerializer.Serialize(other), File.ReadAllText(Paths));
+        _driver.UnregisterForExit();
+        Assert.Single(_calls.Where(call => call[0] == "removedriver"));
+    }
+
+    [Fact]
+    public void Failed_registration_check_keeps_the_driver_files()
+    {
+        _driver.Install();
+        File.WriteAllText(Paths, """{"external_drivers":"unreadable"}""");
+        Assert.Throws<InvalidDataException>(() => _driver.UnregisterForExit());
+        Assert.True(_driver.HasInstalledFiles);
+    }
+
+    [Fact]
     public void Removing_unregisters_and_deletes_the_copy()
     {
         _driver.Install();

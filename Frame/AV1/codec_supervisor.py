@@ -705,6 +705,8 @@ class Supervisor:
       path.unlink(missing_ok=True);continue
      path.unlink()
      if action=='close':
+      # A close request can race the exit watch. Never relaunch a stopped SteamVR.
+      self.restart_on_close=bool(self.server_pid())
       self.update(state='switching',active_codec='Unknown',operation_id=identifier,last_result=None,message='Restoring stock HEVC and closing the temporary session.')
       self.stopping=True;break
      try:self.switch(value['codec'],value['target_mbps'],value['fps'],identifier)

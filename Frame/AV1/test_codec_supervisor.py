@@ -319,6 +319,22 @@ class SessionLifecycleTests(unittest.TestCase):
   self.assertEqual((restored['state'],restored['active_codec']),('closed','HEVC'))
   self.assertFalse(restored['last_result']['ok'])
   self.assertIn('presentation is not verified',restored['message'])
+ def test_close_while_steamvr_exits_does_not_restart_it(self):
+  for pid in (0,1234):
+   with self.subTest(pid=pid),tempfile.TemporaryDirectory() as folder:
+    instance=self.make();instance.stock72=True;instance.authenticated=True
+    instance.root=Mock(returncode=0);instance.root.poll.return_value=None
+    instance.config={'initial_codec':'AV1','target_mbps':100,'fps':90}
+    instance.root_started=service.time.monotonic();instance.stop_heartbeat=threading.Event()
+    instance.requests=pathlib.Path(folder);identifier=str(uuid.uuid4())
+    request=instance.requests/('request-'+identifier+'.json')
+    request.write_text(json.dumps({'protocol_version':1,'id':identifier,'action':'close'}))
+    reply={'closed':True,'stock_client_verified':True,'sha256':'8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f'}
+    with patch.object(instance,'heartbeat'),patch.object(instance,'update'),patch.object(instance,'authenticate'),patch.object(instance,'load_host_state'),patch.object(instance,'switch'),patch.object(instance,'server_pid',return_value=pid),patch.object(instance,'recover') as recover,patch.object(instance,'action',return_value=reply):
+     instance.run(['test'])
+    recover.assert_called_once_with(bool(pid))
+    self.assertFalse(request.exists())
+    self.assertTrue(instance.restoration_confirmed)
  def test_failed_initial_switch_confirms_clean_stock_restoration(self):
   instance=self.make();instance.stock72=True;instance.authenticated=True
   instance.root=Mock(returncode=0);instance.root.poll.return_value=None

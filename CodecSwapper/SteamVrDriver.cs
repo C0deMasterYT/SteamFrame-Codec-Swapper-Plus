@@ -58,14 +58,22 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
 
     private bool IsRegistered(string directory)
     {
-        try
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(pathsFile));
-            if (!document.RootElement.TryGetProperty("external_drivers", out var drivers) || drivers.ValueKind != JsonValueKind.Array) return false;
-            var wanted = Path.GetFullPath(directory).TrimEnd('\\');
-            return drivers.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String && string.Equals(Path.GetFullPath(d.GetString() ?? "").TrimEnd('\\'), wanted, StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or ArgumentException) { return false; }
+        try { return ReadRegistration(directory); }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidDataException) { return false; }
+    }
+
+    // Cleanup must distinguish absence from an unreadable driver list.
+    private bool ReadRegistration(string directory)
+    {
+        if (!File.Exists(pathsFile)) return false;
+        using var document = JsonDocument.Parse(File.ReadAllText(pathsFile));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Cannot verify SteamVR driver registration.");
+        if (!document.RootElement.TryGetProperty("external_drivers", out var drivers) || drivers.ValueKind == JsonValueKind.Null) return false;
+        if (drivers.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid SteamVR driver list.");
+        var wanted = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return drivers.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(d.GetString()!)), wanted, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Copies the driver into the tray's data folder and registers it. SteamVR must be closed: it holds the DLL while it runs.</summary>
@@ -79,6 +87,38 @@ public sealed class SteamVrDriver(SteamPaths steam, string packageDirectory, str
         {
             var (code, output) = _run(["adddriver", installDirectory]);
             if (code != 0 || !IsRegistered()) throw new InvalidOperationException("SteamVR's driver registration failed: " + output.Trim());
+        }
+    }
+
+    private static readonly string[] InstalledFiles = [.. RetiredPanelFiles, "driver.vrdrivermanifest", "bin/win64/driver_steamframe.dll"];
+    private IEnumerable<string> DriverDirectories => new[] { installDirectory, legacyDirectory }.OfType<string>();
+    public bool HasInstalledFiles => DriverDirectories.Any(directory => InstalledFiles.Any(relative => File.Exists(Path.Combine(directory, relative))));
+    public bool NeedsExitCleanup => HasInstalledFiles || DriverDirectories.Any(ReadRegistration);
+
+    // Automatic exit never recursively deletes a directory. Unregister only our
+    // paths and remove only known application files, keeping unrelated files.
+    public void UnregisterForExit()
+    {
+        foreach (var directory in DriverDirectories)
+        {
+            if (ReadRegistration(directory))
+            {
+                var result = _run(["removedriver", directory]);
+                if (result.Code != 0 || !File.Exists(pathsFile) || ReadRegistration(directory))
+                    throw new InvalidOperationException("Could not unregister Codec Swapper. " + result.Output.Trim());
+            }
+            foreach (var relative in InstalledFiles)
+            {
+                var file = Path.Combine(directory, relative);
+                if (!File.Exists(file)) continue;
+                for (var parent = new DirectoryInfo(Path.GetDirectoryName(file)!); parent != null; parent = parent.Parent)
+                {
+                    if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Unexpected redirect in Codec Swapper driver directory.");
+                    if (parent.FullName.Equals(Path.GetFullPath(directory), StringComparison.OrdinalIgnoreCase)) break;
+                }
+                File.Delete(file);
+            }
         }
     }
 

@@ -656,9 +656,10 @@ class Supervisor:
    try:
     self.start_root(self.password)
     self.authenticated=True
-    self.action('rollback')
+    if self.action('rollback')['inventory']['client_trial_active']:
+     raise RuntimeError('The temporary Frame client is still active.')
     self.closing_message='The Frame came back and its stock client was restored.'
-    return
+    return True
    except Exception:
     failed=self.root;self.root=None
     if failed is not None:
@@ -880,13 +881,18 @@ class Supervisor:
     if self.authenticated:
      try:
       if self.root is None or self.root.poll() is not None:
-       self.restore_without_frame();self.retry_frame_restore()
+       self.restore_without_frame()
+       if not self.retry_frame_restore():raise RuntimeError('The Frame was unreachable. Check the headset before restarting the stream.')
       else:self.recover(self.restart_on_close)
       self.update(active_codec='HEVC',stream_pid=self.pid)
      finally:
       if self.root and self.root.poll() is None:
-       try:self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close();self.root.wait(timeout=20)
-       except Exception:pass
+       pending=sys.exc_info()[1]
+       try:
+        self.root.stdin.write('{"action":"close"}\n');self.root.stdin.flush();self.root.stdin.close()
+        if self.root.wait(timeout=20)!=0:raise RuntimeError('Frame administrator session did not exit cleanly.')
+       except Exception:
+        if pending is None:raise RuntimeError('Frame administrator session did not confirm exit.') from None
     elif self.root and self.root.poll() is None:self.root.stdin.close();self.root.wait(timeout=20)
    finally:
     password=None;self.password=None
@@ -894,7 +900,9 @@ class Supervisor:
     if self.watch:self.watch.close();self.watch=None
     if self.tray:self.tray.close()
     self.stop_heartbeat.set()
-    self.update(state='closed',keep=False,message=self.closing_message or ('SteamVR\'s own codec was restored.' if self.restart_on_close or not self.authenticated
+    # Never issue a success receipt while unwinding an authentication or rollback error.
+    if sys.exc_info()[1] is None:
+     self.update(state='closed',keep=False,message=self.closing_message or ('SteamVR\'s own codec was restored.' if self.restart_on_close or not self.authenticated
      else 'The session closed after SteamVR exited; its settings were restored.'),last_result={'ok':True})
 
 def main():

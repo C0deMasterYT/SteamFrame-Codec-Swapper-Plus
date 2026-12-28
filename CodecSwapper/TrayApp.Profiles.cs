@@ -226,6 +226,7 @@ public sealed partial class TrayApp
                     _ => new()
                 };
                 if (changes.Count == 0) return;
+                _undo.Record(changes);
                 await Task.Run(() => OpenVrSettings.Apply(_paths, changes));
                 await ReadDisplayAsync();
                 _profileNotice = "SteamVR accepted the setting.";
@@ -282,7 +283,9 @@ public sealed partial class TrayApp
                 if (!before.LiveBandwidth || before.OwnerPid != _av1Status.OwnerPid ||
                     before.OwnerCreatedEpoch != _av1Status.OwnerCreatedEpoch)
                     throw new InvalidOperationException("AV1 session changed. Review the new stream before applying.");
-                await Task.Run(() => OpenVrSettings.Apply(_paths, LiveBitrate.LiveAv1Values(next)));
+                var liveChanges = LiveBitrate.LiveAv1Values(next);
+                _undo.Record(liveChanges, temporaryCodec: true);
+                await Task.Run(() => OpenVrSettings.Apply(_paths, liveChanges));
                 _av1Trial.Profile = next;
                 _profileNotice = next.Automatic ? "Steam Link is adapting the bitrate." :
                     $"Steam Link target {next.ManualMbps} Mbps. AV1 limit {next.Av1Budget} Mbps.";
@@ -322,6 +325,9 @@ public sealed partial class TrayApp
                         throw new InvalidOperationException("The previous codec service did not release the stream.");
                     var probe = await _probe.GetSnapshotAsync();
                     if (probe.Installed && !probe.PairedCodecTrialPresent) await _probe.StopAsync();
+                    // Save the pre-AV1 values before the supervisor applies its temporary policy.
+                    // A later live change can differ from the supervisor's initial values.
+                    _undo.Record(LiveBitrate.LiveAv1Values(next), temporaryCodec: true);
                     _av1Trial.Profile = next;
                     var result = await _av1Trial.StartAsync(_preferences, _paths, password);
                     if (result.ActiveCodec != "AV1" || !result.Live) throw new InvalidOperationException(result.Message);
@@ -369,6 +375,7 @@ public sealed partial class TrayApp
             WriteHevcOptions();
             if (switchToH264)
             {
+                _undo.RecordWidth(StreamWidth.H264Limit, temporaryCodec: true);
                 if (!await _controller.ArmAsync(AskPassword, ConfirmPatch)) throw new OperationCanceledException();
             }
             await _liveBitrate.ApplyPolicyAsync(profile);

@@ -83,6 +83,7 @@ public sealed partial class TrayApp
 
     private void OnHudMessage(HudMessage message)
     {
+        if (_exiting) return;
         switch (message.Type)
         {
             case "log": HudLog(message.Line ?? ""); break;
@@ -216,6 +217,7 @@ public sealed partial class TrayApp
 
     private void WriteHevcOptions()
     {
+        if (_exiting) return;
         try { HevcOptions.Write(AppData.HevcOptionsPath, _preferences); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { HudLog("Could not write hevc-options.txt: " + error.Message); }
     }

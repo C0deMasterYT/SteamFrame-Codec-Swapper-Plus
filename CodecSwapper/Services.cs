@@ -68,12 +68,13 @@ public sealed class CodecServiceAdapter(CodecController controller) : ICodecServ
         controller.SetModeAsync(mode, progress, cancellationToken);
 }
 
-public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
+public sealed class LiveBitrate(SteamPaths paths, SteamLinkRestore? undo = null) : ILiveBitrate
 {
     public bool SteamVrRunning => OpenVrSettings.IsRunning;
 
     public Task ApplyAsync(int targetMbps) => Task.Run(() =>
     {
+        undo?.RecordTarget(targetMbps);
         OpenVrSettings.Apply(paths, new Dictionary<string, object?> { ["targetBandwidth"] = (double)targetMbps, ["recommendedBandwidthMbit"] = targetMbps });
         // Asks Valve to reconfigure the encoder now (a brief nudge of the target, then the new value again).
         OpenVrSettings.RefreshEncoder(paths);
@@ -145,6 +146,7 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     public Task AutomaticWidthAsync() => Task.Run(() =>
     {
         var values = new Dictionary<string, object?> { ["automaticStreamFormatWidth"] = true };
+        undo?.Record(values);
         if (OpenVrSettings.IsRunning) OpenVrSettings.Apply(paths, values);
         else WriteValues(paths.Config, values, checkRunning: true);
     });
@@ -152,6 +154,7 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     public Task ApplyPolicyAsync(StreamProfile profile) => Task.Run(() =>
     {
         var values = PolicyValues(profile);
+        undo?.Record(values);
         if (OpenVrSettings.IsRunning) OpenVrSettings.Apply(paths, values);
         else WriteValues(paths.Config, values, checkRunning: true);
     });
@@ -182,6 +185,7 @@ public sealed class LiveBitrate(SteamPaths paths) : ILiveBitrate
     public Task WriteFileAsync(int targetMbps) => Task.Run(() =>
     {
         if (OpenVrSettings.IsRunning) throw new InvalidOperationException("SteamVR is running; change the bitrate through it instead.");
+        undo?.RecordTarget(targetMbps);
         WriteFileTarget(paths.Config, targetMbps);
     });
 

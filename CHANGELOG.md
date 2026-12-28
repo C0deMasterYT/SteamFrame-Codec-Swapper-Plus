@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Closing Codec Swapper now waits for SteamVR to exit normally, restores recorded Steam Link settings and verified driver and slider backups, and unregisters the Codec Swapper driver. Minimize to keep the changes active. Cleanup reports failures and keeps recovery data for retry.
+
 - Use the desktop **Setup and driver patches** tab to verify Frame pairing, install the Codec Swapper SteamVR driver, and review optional Steam Link bitrate and slider changes. The setup wizard now distinguishes a successful login from driver readiness. The desktop and VR dashboard share pending stream changes. The tray and separate SteamVR Settings page have been retired.
 - Stock 7.2 packages include AV1 profiles with 8-bit or 10-bit output at 90 Hz, a 480 Mbps encoder ceiling, per-codec bandwidth and multi-link settings, and restart prompts. Use the full matching package and update the registered driver with SteamVR closed.
 - A clean source build with `-BuildBackend` now prepares the checksum-verified Python runtime automatically. Custom runtime sources and existing runtime folders are left alone.

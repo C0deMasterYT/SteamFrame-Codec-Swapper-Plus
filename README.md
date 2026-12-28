@@ -29,7 +29,7 @@ This forked repository uses AI generated code. I don't like using AI for coding 
 5. Close SteamVR. Under **Codec Swapper SteamVR driver**, select **Install or update** for H.264 and HEVC encoder options. The separate Steam Link bitrate and slider patches are optional. Use **Refresh status** to check installed files.
 6. Choose **Go to stream settings** or open the **Codec Swapper** dashboard tab. SteamVR Settings keeps the Steam Link page. Select a codec and adjust the settings. Choose **Apply**, **Restart stream** or **Restart SteamVR** when ready. **Later** keeps the draft in memory. **Discard** cancels it.
 
-The desktop opens on launch. Minimize it to the taskbar to keep codec management and the VR dashboard running. Closing it or choosing App → Exit requests codec restoration and closes the app. There is no system tray menu. The dashboard remains available even with the wrist HUD hidden.
+The desktop opens on launch. Minimize it to the taskbar to keep codec management and the VR dashboard running. Closing the window or choosing **App → Exit** restores Steam Link. If SteamVR is using the files, exit SteamVR normally and keep the Frame connected until cleanup finishes. You can cancel the wait to keep playing. The app restores the verified driver and slider backups, removes its external driver and undoes its recorded stream settings. Reinstall any wanted driver changes next session. Pairing and saved profiles stay on the PC. There is no system tray menu. The dashboard remains available even with the wrist HUD hidden.
 
 ## Bitrate and multi-link
 

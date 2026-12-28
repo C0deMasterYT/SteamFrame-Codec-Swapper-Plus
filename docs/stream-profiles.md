@@ -27,7 +27,7 @@ Open **Setup and driver patches** in the desktop window. The connection wizard o
 
 ## Desktop and VR dashboard
 
-With SteamVR closed, let Codec Swapper update its registered driver on launch or choose **Drivers → SteamVR driver → Install (or update)**. The update removes the retired Codec Swapper settings resources from its own driver directory. The driver remains registered for encoder hooks. SteamVR Settings retains the normal Steam Link page.
+With SteamVR closed, let Codec Swapper update its registered driver on launch or choose **Drivers → SteamVR driver → Install (or update)**. The update removes the retired Codec Swapper settings resources from its own driver directory. The driver stays registered until the app exits. SteamVR Settings retains the normal Steam Link page.
 
 Launch CodecSwapper.exe to open the main window. The main panel and **Codec Swapper** dashboard tab share pending codec edits, and **Display & HUD** provides display and wrist controls. Use **Apply**, **Restart stream**, **Restart SteamVR**, **Later** or **Discard**. The dashboard works even with the wrist HUD hidden.
 
@@ -66,6 +66,14 @@ With SteamVR closed, choose **Steam Link driver limits → Install 1,000 Mbps dr
 
 The installer checks the selected SteamVR installation's drivers/vrlink/resources/settings/settingsschema.vrsettings. It preserves formatting, comments, Auto and every other control. A content-specific backup stays beside the original. Use **Restore Steam Link slider** to undo this change separately from the driver. SteamVR updates may replace either file. If the schema changed after installation the helper refuses to overwrite it.
 
+## Closing the app
+
+Minimize to keep the session active. Closing the window and **App → Exit** run the same cleanup. If SteamVR has files open, exit SteamVR normally. Leave the Frame connected until the app closes. **Keep Codec Swapper open** cancels the wait. Restarting as administrator hands the session to the elevated instance.
+
+Cleanup waits for the codec supervisors to finish, then restores recorded Steam Link preferences, including values that were originally absent. It skips settings that have since changed to a different value in Steam Link. It restores the slider schema and driver_vrlink.dll only from matching, verified backups. It unregisters the Codec Swapper driver and removes its installed files and active HEVC options. Install the driver or optional patches again when you need them next session. Verified patches from an earlier build are also eligible for removal. Older settings without an original record cannot be reconstructed.
+
+The app retains pairing, profiles, logs and recovery backups. On a warning choose **No** to keep the app open, resolve the reported issue and retry closing. An abrupt process kill, Windows shutdown or loss of power can interrupt cleanup. Keep the recovery records, including `%LOCALAPPDATA%\CodecSwapper\steam-link-restore.json`, and reopen the same installation to retry. Check any unconfirmed Frame recovery before streaming again.
+
 ## Hardware checks before release
 
 1. Check first launch with a fresh installation and then with existing pairing. Confirm driver status and restore availability, including when SteamVR is running. Start with HEVC. Confirm the retired settings page is gone after updating, Steam Link is unchanged, and no system tray icon is created. Verify the dashboard works with the wrist HUD hidden. Change an encoder option in the dashboard and discard it in the desktop; repeat in reverse. Minimize and reopen the desktop. Check the built-in Steam Link slider reaches 500 and is disabled in Auto. Try 327 Mbps, toggle Auto, then return to manual. Confirm 327 reappears. Compare the desktop and VR controls.
@@ -73,6 +81,7 @@ The installer checks the selected SteamVR installation's drivers/vrlink/resource
 3. Connect the dedicated dongle and Wi-Fi access point. Choose **Allow** and complete any restart. Check actual traffic or Steam Link diagnostics for each adapter. The displayed preference alone cannot prove simultaneous use. Compare one link at a time under the same scene load.
 4. Verify H.264 switching and width restoration. Change an encoder setting and cancel the restart. Confirm the running stream is unaffected. Repeat and confirm the restart.
 5. Start AV1 at 90 Hz, 100 Mbps and 10-bit output. Raise it to 480 Mbps in Steam Link, then try Auto. Confirm that the same stream stays active. Verify advancing frame and byte counts, 10-bit sequence depth, zero new encoder errors and stable headset presentation. Check gradients and high-motion textures. Confirm the session restores HEVC after close and after a failed start.
+6. Before installing patches, record the SHA-256 hashes of driver_vrlink.dll and settingsschema.vrsettings and the original Steam Link values. Test both exit routes with each codec. Cancel the wait once, exit again and shut SteamVR down normally. Confirm it stays closed, the hashes match, the external driver is absent, unrelated settings survive and the headset uses stock VRLink. Test a missing backup on a disposable copy and confirm the app warns without replacing the file.
 
 ## Recovery evidence
 

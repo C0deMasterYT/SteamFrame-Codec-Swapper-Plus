@@ -450,7 +450,7 @@ public sealed class TrayController
     }
 
     /// <summary>True when the supervisor's saved record says it changed SteamVR's streaming settings and did not put them back.</summary>
-    private bool HostSettingsPending()
+    internal bool HostSettingsPending(bool strict = false)
     {
         try
         {
@@ -459,7 +459,7 @@ public sealed class TrayController
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             return document.RootElement.TryGetProperty("applied", out var applied) && applied.ValueKind == JsonValueKind.Object && applied.EnumerateObject().Any();
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return false; }
+        catch (Exception error) when (!strict && error is (IOException or JsonException or UnauthorizedAccessException)) { return false; }
     }
 
     private TraySnapshot Map(CodecServiceStatus status)

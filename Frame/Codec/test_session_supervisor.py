@@ -369,9 +369,21 @@ class ExitTests(unittest.TestCase):
   self.assertEqual(start.call_count,2)
  def test_the_frame_returning_gets_its_stock_client_back(self):
   instance=self.make();instance.root=None
-  with patch.object(instance,'update'),patch.object(instance,'start_root'),patch.object(instance,'action') as action,patch.object(service.time,'sleep'):
-   instance.retry_frame_restore()
+  with patch.object(instance,'update'),patch.object(instance,'start_root'),patch.object(instance,'action',return_value={'inventory':{'client_trial_active':False}}) as action,patch.object(service.time,'sleep'):
+   self.assertTrue(instance.retry_frame_restore())
   action.assert_called_once_with('rollback');self.assertTrue(instance.authenticated)
+ def test_failed_cleanup_never_reports_a_successful_close(self):
+  for rollback_error,exit_code in ((RuntimeError('mount busy'),0),(None,1),(None,0)):
+   with self.subTest(rollback_error=rollback_error,exit_code=exit_code):
+    instance=self.make();instance.root=Mock();instance.root.poll.return_value=None
+    instance.root.wait.return_value=exit_code;instance.restore_only=True;instance.authenticated=True
+    instance.watch=None;instance.pid=0;instance.stop_heartbeat=threading.Event()
+    with patch.object(instance,'update') as update,patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),patch.object(instance,'load_host_state'),patch.object(instance,'server_pid',return_value=0),patch.object(instance,'recover',side_effect=rollback_error):
+     if rollback_error or exit_code:
+      with self.assertRaises(RuntimeError):instance.run(['test'])
+     else:instance.run(['test'])
+    success=any(call.kwargs.get('state')=='closed' for call in update.call_args_list)
+    self.assertEqual(success,rollback_error is None and exit_code==0)
  def test_no_password_means_no_retry(self):
   instance=self.make();instance.password=None
   with patch.object(instance,'start_root') as start:instance.retry_frame_restore()

@@ -110,7 +110,7 @@ public sealed partial class TrayApp
             running ? "Close SteamVR, then refresh status to enable driver and slider changes." :
             _checkingSetup ? "Checking installed files…" :
             _inspectedPatch?.VrServerRunning == true ? "Refresh status now that SteamVR has closed." :
-            "Driver and slider changes are optional for pairing. Use App → Restart as administrator if Windows denies access.";
+            "Minimize to keep changes active. Exiting restores Steam Link and removes the Codec Swapper driver. For access errors use App → Restart as administrator.";
     }
 
     private async Task RefreshSetupPageAsync()

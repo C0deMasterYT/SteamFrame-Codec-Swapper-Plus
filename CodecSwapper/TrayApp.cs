@@ -68,7 +68,8 @@ public sealed partial class TrayApp : ApplicationContext
         _av1Trial.Profile = _preferences.Profile(StreamCodec.Av1);
         _codec = new CodecController(sessionDirectory: AppData.SessionDirectory, steamPaths: _paths);
         _patch = new DriverPatch(new BitratePatcher(), _paths.Driver);
-        _liveBitrate = new LiveBitrate(_paths);
+        _undo = new SteamLinkRestore(_paths.Config, Path.Combine(AppData.Root, "steam-link-restore.json"));
+        _liveBitrate = new LiveBitrate(_paths, _undo);
         _driver = SteamVrDriver.ForThisPc(_paths);
         // A driver left over from an older build must never meet a newer tray (the two would disagree about the hook): bring it up to date while SteamVR is closed.
         var driverBehind = false;
@@ -101,7 +102,7 @@ public sealed partial class TrayApp : ApplicationContext
         if (autostart) _profileWindow.WindowState = FormWindowState.Minimized;
         if (driverBehind)
             Balloon("SteamVR driver is out of date", "SteamVR is running with an older codec driver than this app. Close SteamVR, then use Drivers > SteamVR driver > Install, or codec changes may fail.", ToolTipIcon.Warning);
-        _ = StartAsync(autostart);
+        _startupTask = StartAsync(autostart);
     }
 
     private static FramePreferences LoadPreferences()
@@ -116,7 +117,11 @@ public sealed partial class TrayApp : ApplicationContext
     {
         var av1 = _av1Trial.ReadStatus();
         if (av1.Live || av1.Orphaned || av1.Stale) { RefreshAv1Menu(); return; }
-        try { await _controller.StartAsync(); }
+        try
+        {
+            if (_preferences.KeepH264 && !File.Exists(StreamWidth.RestorePath)) _undo.RecordWidth(StreamWidth.H264Limit, temporaryCodec: true);
+            await _controller.StartAsync();
+        }
         catch (Exception error) { Balloon("SteamFrame Codec Swapper", error.Message, ToolTipIcon.Error); }
         if (_exiting || _profileWindow is not { IsDisposed: false } window) return;
         if (!_setup.IsConfigured() || !_setup.HasLocalPrerequisites)
@@ -163,7 +168,7 @@ public sealed partial class TrayApp : ApplicationContext
         _password.DropDownItems.AddRange([_setPassword, _forgetPassword]);
         _installPatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: true));
         _removePatch.Click += async (_, _) => await RunAsync(() => PatchAsync(install: false));
-        _admin.Click += async (_, _) => { if (!_busy && !_exiting && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale && Elevation.RestartElevated()) await ExitAsync(); };
+        _admin.Click += async (_, _) => { if (!_busy && !_exiting && !_av1Status.Live && !_av1Status.Orphaned && !_av1Status.Stale && Elevation.RestartElevated()) await ExitAsync(handoff: true); };
         _driverDetails.Click += async (_, _) => await RunAsync(ShowDriverDetailsAsync);
         _patchMenu.DropDownItems.AddRange([_patchState, _driverDetails, new ToolStripSeparator(), _installPatch, _highCap, _removePatch,
             new ToolStripSeparator(), _installSlider, _restoreSlider]);
@@ -231,13 +236,12 @@ public sealed partial class TrayApp : ApplicationContext
 
     private void CreateMainWindow()
     {
-        _profileWindow = new ProfileWindow(ProfileView, ProfileAction, BuildMenu(), BuildSetupPage(), () => _exiting ? "Restoring codec settings before closing…" : string.Join("  |  ", new[] { _streamStatus, _desktopNotice }.Where(x => x.Length > 0)));
+        _profileWindow = new ProfileWindow(ProfileView, ProfileAction, BuildMenu(), BuildSetupPage(), () => _exiting ? _exitStatus : string.Join("  |  ", new[] { _streamStatus, _desktopNotice }.Where(x => x.Length > 0)));
         _profileWindow.FormClosing += async (_, e) =>
         {
             if (e.CloseReason == CloseReason.WindowsShutDown) { try { _controller.RequestCloseNoWait(); } catch (Exception) { } _av1Trial.RequestCloseNoWait(); return; }
             if (_exiting) { e.Cancel = true; return; }
             e.Cancel = true;
-            if (_busy) { Balloon("Please wait", "Finish the current operation before exiting.", ToolTipIcon.Warning); return; }
             await ExitAsync();
         };
     }
@@ -291,6 +295,11 @@ public sealed partial class TrayApp : ApplicationContext
         {
             // A resize makes the Frame's decoder resize in place, and while another program encodes on the Frame (a screen recorder) its recovery from a
             // glitch can fail and lose the stream. Then the stream restarts around the change, so the decoder starts fresh at the new size.
+            Task ApplyWidthAsync()
+            {
+                _undo.RecordWidth(StreamWidth.Snapped(width), held: File.Exists(StreamWidth.RestorePath));
+                return StreamWidth.ApplyAsync(_paths, width);
+            }
             IReadOnlyList<string>? encoding = null;
             if (OpenVrSettings.IsRunning && await StreamWidth.ChangesStreamAsync(_paths, width))
             {
@@ -301,9 +310,9 @@ public sealed partial class TrayApp : ApplicationContext
                     _profileNotice = "Width change pending. Steam Link may need to restart the stream.";
                     return;
                 }
-                encoding = await new FrameStreamControl(_preferences).ChangeWithRestartAsync(() => StreamWidth.ApplyAsync(_paths, width));
+                encoding = await new FrameStreamControl(_preferences).ChangeWithRestartAsync(ApplyWidthAsync);
             }
-            if (encoding is null) await StreamWidth.ApplyAsync(_paths, width);
+            if (encoding is null) await ApplyWidthAsync();
             else
             {
                 TrayLog("Width " + width + ": the stream was restarted around the change because " + string.Join(", ", encoding) + " has the Frame's video encoder open");
@@ -420,6 +429,7 @@ public sealed partial class TrayApp : ApplicationContext
         TrayLog("Arm requested");
         if (!_setup.IsConfigured()) { ShowSetup(); Balloon("Setup needed", "Finish the connection check, then choose H.264.", ToolTipIcon.Warning); return; }
         if (!await EnsureDriverAsync()) return;
+        _undo.RecordWidth(StreamWidth.H264Limit, temporaryCodec: true);
         await _controller.ArmAsync(AskPassword, ConfirmPatch);
         if (_controller.Current.State is TrayState.Armed or TrayState.Waiting) await WarnAboveStockCeilingAsync(_controller.TargetMbps);
     }
@@ -528,11 +538,11 @@ public sealed partial class TrayApp : ApplicationContext
         _lastConnectionCheck = "";
     }
 
-    private async Task<string> RunLinkSliderAsync(bool? restore)
+    private async Task<string> RunLinkSliderAsync(bool? restore, bool cleanup = false)
     {
         if (restore.HasValue)
         {
-            EnsureNoAv1Trial();
+            if (!cleanup) EnsureNoAv1Trial();
             if (OpenVrSettings.IsRunning) throw new InvalidOperationException("Close SteamVR first.");
         }
         string lab = Path.Combine(AppContext.BaseDirectory, "CodecLab");
@@ -546,6 +556,7 @@ public sealed partial class TrayApp : ApplicationContext
         if (result.ExitCode != 0)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Error)
                 ? "Could not verify the Steam Link slider." : result.Error.Trim());
+        if (restore.HasValue) _sliderChanged = !restore.Value;
         return result.Output.Trim();
     }
 
@@ -731,57 +742,6 @@ public sealed partial class TrayApp : ApplicationContext
             catch (Exception error) { Balloon("SteamFrame Codec Swapper", error.Message, ToolTipIcon.Error); }
             finally { _busy = false; }
         }
-    }
-
-    /// <summary>How long Exit waits for the switch back to Default (HEVC) before it closes anyway; the supervisor finishes the restore in the background.</summary>
-    private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(15);
-
-    private async Task ExitAsync()
-    {
-        // Prevent a second close from bypassing the supervised restoration.
-        if (_exiting || _busy) return;
-        _exiting = true;
-        _benchmarkCancel?.Cancel();
-        if (_benchmarkTask is { IsCompleted: false } running) await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(8)));   // the run puts the user's bitrate target back first
-        var av1Exit = _av1Trial.ReadStatus();
-        if (av1Exit.Live)
-        {
-            var restore = EndAv1TrialAsync();
-            try
-            {
-                if (await Task.WhenAny(restore, Task.Delay(ExitGrace)) != restore)
-                {
-                    TrayLog($"Exit: AV1-to-HEVC restoration did not finish in {ExitGrace.TotalSeconds:0} s; the supervised trial will continue its rollback path");
-                    _av1Trial.RequestCloseNoWait();
-                    _ = restore.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                }
-                else await restore;
-            }
-            catch (Exception error) { Balloon("AV1 trial", "The supervised restore is still responsible for returning the Frame to HEVC: " + error.Message, ToolTipIcon.Warning); _av1Trial.RequestCloseNoWait(); }
-        }
-        else if (av1Exit.Orphaned || av1Exit.Stale)
-        {
-            Balloon("AV1 trial needs inspection", av1Exit.Message, ToolTipIcon.Warning);
-        }
-        if (_controller.Current.IsArmed)
-        {
-            // H.264 is kept only while the tray is running and armed. If the Frame cannot be reached (or the switch hangs) the tray closes after a short
-            // wait anyway: the supervisor notices the tray is gone and keeps retrying the restore for ten minutes.
-            var disarm = DisarmAsync();
-            try
-            {
-                if (await Task.WhenAny(disarm, Task.Delay(ExitGrace)) != disarm)
-                {
-                    TrayLog($"Exit: switching back to Default (HEVC) did not finish in {ExitGrace.TotalSeconds:0} s; closing anyway");
-                    _ = disarm.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                }
-                else await disarm;
-            }
-            catch (Exception error) { Balloon("SteamFrame Codec Swapper", "H.264 will be released in the background: " + error.Message, ToolTipIcon.Warning); }
-        }
-        // A session kept open for fast switching ends with the tray (the supervisor also notices the tray is gone).
-        try { _controller.RequestCloseNoWait(); } catch (Exception) { /* the supervisor closes itself */ }
-        ExitApp();
     }
 
     private void ExitApp()
