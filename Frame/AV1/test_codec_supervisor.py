@@ -174,6 +174,51 @@ class SessionLifecycleTests(unittest.TestCase):
   instance=object.__new__(service.Supervisor)
   instance.status={'target_mbps':300,'fps':90};instance.pid=0;instance.watch=None;instance.original_frame_rate=None
   return instance
+ def test_wait_decoder_idle_polls_until_released(self):
+  instance=self.make()
+  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}]}
+  idle={'open_decoder_users':[]}
+  with patch.object(instance,'action',side_effect=[busy,idle]) as action,patch.object(instance,'update') as update,patch.object(service.time,'sleep'):
+   self.assertEqual(instance.wait_decoder_idle(),idle)
+  self.assertEqual(action.call_count,2);update.assert_called_once()
+ def test_wait_decoder_idle_timeout_records_blockers(self):
+  instance=self.make()
+  busy={'open_decoder_users':[{'pid':73,'comm':'vrlink'}]}
+  with tempfile.TemporaryDirectory() as directory:
+   instance.directory=pathlib.Path(directory)
+   with patch.object(instance,'update'),patch.object(instance,'action') as action:
+    with self.assertRaisesRegex(RuntimeError,'vrlink'):
+     instance.wait_decoder_idle(busy,seconds=0,stop_error='Stop rejected')
+   action.assert_not_called()
+   recorded=json.loads((instance.directory/'decoder-blockers.json').read_text())
+   self.assertEqual(recorded['open_decoder_users'],busy['open_decoder_users'])
+   self.assertEqual(recorded['cef_stop_error'],'Stop rejected')
+ def test_wait_decoder_idle_refuses_missing_inventory(self):
+  with self.assertRaisesRegex(RuntimeError,'inventory unavailable'):
+   self.make().wait_decoder_idle({})
+ def test_busy_decoder_blocks_before_host_settings_and_mount(self):
+  instance=self.make();instance.stock72=True
+  receiver={'current_driver':'qcom-iris','client_trial_active':False,'open_decoder_users':[{'pid':73}]}
+  with patch.object(instance,'update'),patch.object(instance,'cef',side_effect=RuntimeError('Stop rejected')),       patch.object(instance,'stop_server'),patch.object(instance,'action',return_value={'inventory':receiver}) as action,       patch.object(instance,'wait_decoder_idle',side_effect=RuntimeError('busy')) as wait,       patch.object(instance,'frame_rate') as rate,patch.object(instance,'save_host_settings') as save:
+   with self.assertRaisesRegex(RuntimeError,'busy'):instance.switch('AV1',100,90)
+  wait.assert_called_once_with(receiver,stop_error='Stop rejected')
+  action.assert_called_once_with('rollback');rate.assert_not_called();save.assert_not_called()
+ def test_failure_status_only_reports_verified_restoration(self):
+  unresolved=service.failure_status('activation','busy')
+  self.assertEqual((unresolved['state'],unresolved['active_codec']),('error','Unknown'))
+  restored=service.failure_status('activation','busy',True)
+  self.assertEqual((restored['state'],restored['active_codec']),('closed','HEVC'))
+  self.assertFalse(restored['last_result']['ok'])
+  self.assertIn('presentation is not verified',restored['message'])
+ def test_failed_initial_switch_confirms_clean_stock_restoration(self):
+  instance=self.make();instance.stock72=True;instance.authenticated=True
+  instance.root=Mock(returncode=0);instance.root.poll.return_value=None
+  instance.config={'initial_codec':'AV1','target_mbps':100,'fps':90}
+  instance.restart_on_close=True;instance.stop_heartbeat=threading.Event()
+  with patch.object(instance,'update'),patch.object(instance,'heartbeat'),patch.object(instance,'authenticate'),       patch.object(instance,'load_host_state'),patch.object(instance,'switch',side_effect=RuntimeError('busy')),       patch.object(instance,'recover') as recover:
+   with self.assertRaisesRegex(RuntimeError,'busy'):instance.run(['test'])
+  recover.assert_called_once_with(True)
+  self.assertTrue(instance.restoration_confirmed)
  def test_stock72_refuses_h264_before_stopping_stream(self):
   instance=self.make();instance.stock72=True
   with patch.object(instance,'stop_server') as stop:
@@ -210,6 +255,7 @@ class SessionLifecycleTests(unittest.TestCase):
    instance.recover()
   stop.assert_not_called();save.assert_not_called();start.assert_not_called()
 if __name__=='__main__':unittest.main()
+
 
 
 

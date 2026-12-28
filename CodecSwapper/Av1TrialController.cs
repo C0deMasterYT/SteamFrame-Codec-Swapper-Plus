@@ -244,6 +244,7 @@ internal sealed class Av1TrialController
             if (status.OwnerPid == ownerPid)
             {
                 if (ready && status.State == "ready") return status;
+                if (ready && status.State == "closed") throw new InvalidOperationException(status.Message);
                 if (!ready && status.State == "closed") return status;
                 if (status.State == "error")
                     throw new InvalidOperationException(status.Message);
@@ -289,5 +290,6 @@ internal sealed record Av1TrialSnapshot(
         new("not-started", "Unknown", "No AV1 trial has been started.", 0, 0,
             Av1TrialController.TargetMbps, Av1TrialController.Fps, false, false, false);
 }
+
 
 

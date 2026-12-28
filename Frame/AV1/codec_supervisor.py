@@ -136,10 +136,10 @@ class Supervisor:
   self.pid=0;self.watch=None;self.root=None;self.root_started=0;self.authenticated=False;self.root_replies=queue.Queue();self.stopping=False
   self.root_stderr_categories=set();self.root_stderr_lock=threading.Lock();self.root_stderr_thread=None;self.root_startup_noise=0
   # True while a non-HEVC codec is active or a switch may have left partial changes.
-  self.experimental=False;self.restart_on_close=True
+  self.experimental=False;self.restart_on_close=True;self.restoration_confirmed=False
   self.mutex=threading.Lock()
   self.status={'protocol_version':1,'owner_pid':os.getpid(),'owner_created_epoch':creation_epoch(),'updated_epoch':time.time(),
-   'state':'starting','active_codec':'Unknown','supervisor_revision':'lf-stdin-v1','message':'Starting the paired codec session.','operation_id':'',
+   'state':'starting','active_codec':'Unknown','supervisor_revision':'decoder-idle-v1','message':'Starting the paired codec session.','operation_id':'',
    'last_result':None,'target_mbps':config['target_mbps'],'fps':config['fps'],'stream_pid':0,'maximum_h264_mbps':500}
   self.host_path=self.directory/'host-original.json';self.host_state=None
   self.phase='initialization'
@@ -343,6 +343,22 @@ class Supervisor:
   raise RuntimeError('Encoder errors after codec change: initialization status '+str(state['initialize_status'])+
    ', source '+str(state['width'])+'x'+str(state['height'])+' at '+str(state['source_fps_num'])+'/'+str(state['source_fps_den'])+
    ' fps. See encoder-failure.json in the codec session directory.')
+ def wait_decoder_idle(self,initial=None,seconds=20,stop_error=None):
+  """Wait for a real idle decoder, not merely for a stop request to return."""
+  deadline=time.monotonic()+seconds;receiver=initial;announced=False
+  while True:
+   if receiver is None:receiver=self.action('inventory')
+   users=receiver.get('open_decoder_users')
+   if not isinstance(users,list):raise RuntimeError('Frame decoder user inventory unavailable.')
+   if not users:return receiver
+   if not announced:
+    self.update(message='Waiting for the existing Frame decoder users to release.')
+    announced=True
+   remaining=deadline-time.monotonic()
+   if remaining<=0:
+    atomic_json(self.directory/'decoder-blockers.json',{'observed_epoch':time.time(),'open_decoder_users':users,'cef_stop_error':stop_error})
+    raise RuntimeError('Frame decoder remained in use after '+str(seconds)+' s: '+json.dumps(users)[:600]+('. Stop request: '+stop_error if stop_error else ''))
+   time.sleep(min(.5,remaining));receiver=None
  def switch(self,codec,target,fps,operation_id=''):
   validate_mode(codec,target,fps)
   if getattr(self,'stock72',False):
@@ -351,13 +367,18 @@ class Supervisor:
   self.update(state='switching',active_codec='Unknown',operation_id=operation_id,last_result=None,
    message='Reconnecting SteamVR and the Frame with matching codecs.')
   self.experimental=True
-  self.phase='stopping stream'
+  self.phase='stopping stream';stop_error=None
   try:self.cef('stop')
-  except Exception:pass
-  self.stop_server();time.sleep(2)
+  except Exception as error:stop_error=str(error) if isinstance(error,RuntimeError) else type(error).__name__
+  self.stop_server()
+  if not getattr(self,'stock72',False):time.sleep(2)
   recovered=self.action('rollback')['inventory']
   if recovered['current_driver']!='qcom-iris' or recovered['client_trial_active']:raise RuntimeError('Stock codec recovery failed.')
+  if getattr(self,'stock72',False) and codec=='AV1':
+   self.phase='waiting for Frame decoder idle';self.wait_decoder_idle(recovered,stop_error=stop_error)
   self.phase='Frame display rate';self.frame_rate(fps)
+  if getattr(self,'stock72',False) and codec=='AV1':
+   self.phase='waiting for Frame decoder after display change';self.wait_decoder_idle(stop_error=stop_error)
   self.phase='host settings';self.save_host_settings(codec,target,fps)
   self.phase='Frame codec activation'
   if codec=='AV1':
@@ -454,8 +475,20 @@ class Supervisor:
    elif self.root and self.root.poll() is None:self.root.stdin.close();self.root.wait(timeout=20)
    if self.watch:self.watch.close();self.watch=None
    self.stop_heartbeat.set()
-   self.update(state='closed',message='Temporary codec session closed; HEVC restored.' if self.restart_on_close or not self.authenticated
-    else 'Temporary codec session closed after SteamVR exited; HEVC settings restored.',last_result={'ok':True})
+   # An error can occur before activation but after settings were saved.
+   # Only a completed verified rollback and clean stock helper exit permits
+   # the UI to offer another trial without a manual inspection.
+   self.restoration_confirmed=bool(getattr(self,'stock72',False) and self.authenticated and self.root and self.root.returncode==0)
+   if sys.exc_info()[0] in (None,KeyboardInterrupt):
+    self.update(state='closed',message='Temporary codec session closed; HEVC restored.' if self.restart_on_close or not self.authenticated
+     else 'Temporary codec session closed after SteamVR exited; HEVC settings restored.',last_result={'ok':True},restoration_confirmed=self.restoration_confirmed)
+
+def failure_status(phase,reason,restored=False):
+ message='Codec service could not complete at '+phase+'. '+reason
+ if restored:
+  message+=' Stock VRLink and saved HEVC settings were restored; presentation is not verified.'
+ return {'state':'closed' if restored else 'error','active_codec':'HEVC' if restored else 'Unknown',
+         'message':message,'last_result':{'ok':False,'error':reason},'restoration_confirmed':bool(restored)}
 
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--service',action='store_true');parser.add_argument('--session-dir',type=pathlib.Path,required=True);parser.add_argument('--config',type=pathlib.Path,required=True);a=parser.parse_args()
@@ -479,11 +512,12 @@ def main():
  except Exception as error:
   supervisor.stop_heartbeat.set()
   reason=str(error) if isinstance(error,RuntimeError) else type(error).__name__
-  supervisor.update(state='error',active_codec='Unknown',message='Codec service could not complete at '+supervisor.phase+'. '+reason,last_result={'ok':False,'error':reason})
+  supervisor.update(**failure_status(supervisor.phase,reason,supervisor.restoration_confirmed))
   raise SystemExit(1)
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+
 
 
 

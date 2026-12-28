@@ -117,10 +117,23 @@ class Stock72Tests(unittest.TestCase):
         session.decoder = 7
         with patch.object(stock, 'stock_guard', return_value=(7, 'decoder')), \
              patch.object(session, 'stock_client'), \
-             patch.object(session, 'decoder_users', return_value=[{'pid': 1}]), \
+             patch.object(session, 'decoder_users', return_value=[{'pid': 73, 'comm': 'vrlink'}]), \
              patch.object(stock, 'command') as command:
-            with self.assertRaisesRegex(RuntimeError, 'in use'):
+            with self.assertRaisesRegex(RuntimeError, 'in use.*73.*vrlink'):
                 session.client_av1()
+            command.assert_not_called()
+
+    def test_changed_decoder_identity_is_distinct_from_busy_decoder(self):
+        session = stock.Session()
+        session.prepared = True
+        session.decoder = 7
+        with patch.object(stock, 'stock_guard', return_value=(8, 'decoder')), \
+             patch.object(session, 'stock_client'), \
+             patch.object(session, 'decoder_users') as users, \
+             patch.object(stock, 'command') as command:
+            with self.assertRaisesRegex(RuntimeError, 'identity changed.*7.*8'):
+                session.load_av1()
+            users.assert_not_called()
             command.assert_not_called()
 
     def test_unknown_kernel_refuses_before_file_operations(self):
@@ -176,5 +189,6 @@ class Stock72Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

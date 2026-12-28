@@ -187,8 +187,11 @@ class Session:
             raise RuntimeError('Prepare rollback first')
         rdev, _ = stock_guard()
         self.stock_client()
-        if rdev != self.decoder or self.decoder_users(rdev):
-            raise RuntimeError('Decoder changed or in use; stop stream first')
+        if rdev != self.decoder:
+            raise RuntimeError(f'Decoder device identity changed (prepared {self.decoder}, current {rdev}); stop and inspect')
+        users = self.decoder_users(rdev)
+        if users:
+            raise RuntimeError('Decoder is in use; stop stream first: ' + json.dumps(users)[:600])
         # A separate, short-lived descriptor only while the decoder is idle.
         formats = command(['v4l2-ctl', '-d', str(DECODER), '--list-formats-out'])
         if "'AV01'" not in formats:
@@ -354,5 +357,6 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 
 

@@ -308,7 +308,7 @@ public sealed partial class TrayApp : ApplicationContext
         _av1Status.Text = packaged
             ? status.Live ? status.State + ": " + status.Message
                 : status.Orphaned || status.Stale ? "Needs inspection: " + status.Message
-                : status.State == "closed" ? "Closed: stock HEVC restored."
+                : status.State == "closed" ? "Closed: " + status.Message
                 : _av1Trial.UsesStock72 ? "Ready: stock 7.2 8-bit AV1 trial is packaged." : "Ready: exact-build 8-bit AV1 trial is packaged."
             : "Unavailable: " + reason;
         var av1Conflict = status.Live || status.Orphaned || status.Stale;
@@ -697,4 +697,5 @@ public sealed partial class TrayApp : ApplicationContext
 
     private static string Truncate(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
 }
+
 
