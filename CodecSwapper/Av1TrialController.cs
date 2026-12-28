@@ -85,9 +85,9 @@ internal sealed class Av1TrialController
             var orphaned = !closed && !ownerAlive;
             var stale = !closed && ownerAlive && (heartbeatAge > 6 || heartbeatAge < -2);
             var detail = stale
-                ? "AV1 service heartbeat is stale. Do not start another trial; inspect the Frame and SteamVR before proceeding."
+                ? message + " AV1 service heartbeat is stale. Do not start another trial; inspect the Frame and SteamVR before proceeding."
                 : orphaned
-                    ? "The AV1 service exited before confirming restoration. Do not start another trial until the Frame is checked and HEVC is restored."
+                    ? message + " The AV1 service exited before confirming restoration. Do not start another trial until the Frame is checked and HEVC is restored."
                     : message;
             return new(state, codec, detail, pid, created, target, fps,
                 Live: !closed && ownerAlive, Orphaned: orphaned, Stale: stale);
@@ -289,4 +289,5 @@ internal sealed record Av1TrialSnapshot(
         new("not-started", "Unknown", "No AV1 trial has been started.", 0, 0,
             Av1TrialController.TargetMbps, Av1TrialController.Fps, false, false, false);
 }
+
 

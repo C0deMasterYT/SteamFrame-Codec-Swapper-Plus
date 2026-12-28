@@ -80,6 +80,22 @@ def atomic_json(path,value):
     if attempt==9:raise
     time.sleep(.02)
  finally:temporary.unlink(missing_ok=True)
+def root_stderr_category(line):
+ """Classify known SSH/sudo/helper errors without recording remote text or credentials."""
+ value=line.casefold()
+ if 'host key verification failed' in value or 'remote host identification has changed' in value:return 'SSH host key verification failed'
+ if 'permission denied (' in value or 'no supported authentication methods' in value:return 'SSH key authentication rejected'
+ if 'connection timed out' in value or 'connection refused' in value or 'no route to host' in value:return 'SSH connection failed'
+ if 'sorry, try again' in value or 'incorrect password' in value or 'authentication failure' in value:return 'sudo authentication rejected'
+ if 'a password is required' in value or 'no password was provided' in value or 'unable to read password' in value:return 'sudo password input failed'
+ if 'not in the sudoers' in value or 'not allowed to execute' in value:return 'sudo authorization rejected'
+ if 'blockingioerror' in value or 'resource temporarily unavailable' in value:return 'Frame helper lock may be busy'
+ if 'syntaxerror' in value or 'unterminated quoted string' in value or 'unexpected eof' in value:return 'remote command or helper syntax error'
+ if 'argument list too long' in value:return 'remote command too long'
+ if 'command not found' in value or 'no such file or directory' in value or 'filenotfounderror' in value:return 'remote command or file unavailable'
+ if 'traceback' in value:return 'remote Python helper exception'
+ if value.strip():return 'other SSH/sudo stderr output (not recorded)'
+ return None
 def host_values(driver):return {key:driver[key] for key in HOST_KEYS if key in driver}
 def host_original(current,saved):
  """The user's stream settings. A session that ended before restoring leaves its own values
@@ -115,6 +131,7 @@ class Supervisor:
   self.vr=pathlib.Path(config.get('steamvr_root',str(self.steam/'steamapps/common/SteamVR'))).resolve()/'bin/win64'
   if not (self.steam/'steam.exe').is_file() or not (self.vr/'vrserver.exe').is_file():raise ValueError('SteamVR installation unavailable')
   self.pid=0;self.watch=None;self.root=None;self.root_started=0;self.authenticated=False;self.root_replies=queue.Queue();self.stopping=False
+  self.root_stderr_categories=set();self.root_stderr_lock=threading.Lock();self.root_stderr_thread=None;self.root_startup_noise=0
   # True while a non-HEVC codec is active or a switch may have left partial changes.
   self.experimental=False;self.restart_on_close=True
   self.mutex=threading.Lock()
@@ -158,14 +175,42 @@ class Supervisor:
   self.powershell("$ErrorActionPreference='Stop'; $matches=@(Get-Process vrserver,vrcompositor,vrmonitor -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith('"+prefix+"',[StringComparison]::OrdinalIgnoreCase)}); foreach($item in $matches){Stop-Process -Id $item.Id -ErrorAction Stop}; exit 0")
   if self.watch:self.watch.close();self.watch=None
   self.pid=0
- def root_receive(self,timeout=50):
-  value=self.root_replies.get(timeout=timeout)
-  if value is None:raise RuntimeError('Frame administrator session ended.')
-  return json.loads(value)
+ def root_error_context(self):
+  # Only fixed classifications and counts enter status.json, never remote stdout/stderr.
+  with self.root_stderr_lock:categories=sorted(self.root_stderr_categories)
+  return (' Startup lines ignored: '+str(self.root_startup_noise)+'.' if self.root_startup_noise else '')+(' SSH/sudo diagnostics: '+', '.join(categories)+'.' if categories else '')
+ def root_receive(self,timeout=50,greeting=False):
+  deadline=time.monotonic()+timeout
+  while True:
+   remaining=deadline-time.monotonic()
+   if remaining<=0:raise RuntimeError('Frame administrator response timed out.'+self.root_error_context())
+   try:value=self.root_replies.get(timeout=remaining)
+   except queue.Empty:raise RuntimeError('Frame administrator response timed out.'+self.root_error_context()) from None
+   if value is None:
+    if self.root_stderr_thread:self.root_stderr_thread.join(timeout=.25)
+    raise RuntimeError('Frame administrator session ended before the expected response.'+self.root_error_context())
+   if len(value)>65536:raise RuntimeError('Frame administrator response exceeded the protocol limit.')
+   clean=value.strip()
+   if not clean:
+    if greeting:self.root_startup_noise+=1
+    if self.root_startup_noise>32:raise RuntimeError('Excessive SSH startup output.'+self.root_error_context())
+    continue
+   try:response=json.loads(clean)
+   except json.JSONDecodeError:
+    # Login shell banners and blank lines are not protocol responses. Ignore
+    # bounded plain-text startup chatter, not malformed JSON or post-handshake errors.
+    if greeting and not clean.startswith(('{','[')):
+     self.root_startup_noise+=1
+     if self.root_startup_noise>32:raise RuntimeError('Excessive SSH startup output.'+self.root_error_context())
+     continue
+    raise RuntimeError('Unexpected non-JSON Frame administrator response.'+self.root_error_context()) from None
+   if not isinstance(response,dict):raise RuntimeError('Invalid Frame administrator response shape.')
+   return response
  def action(self,name):
-  self.root.stdin.write(json.dumps({'action':name})+'\n');self.root.stdin.flush()
+  try:self.root.stdin.write(json.dumps({'action':name})+'\n');self.root.stdin.flush()
+  except (OSError,ValueError):raise RuntimeError('Frame administrator input pipe closed.'+self.root_error_context()) from None
   response=self.root_receive()
-  if not response.get('ok'):raise RuntimeError(response.get('error','Frame rejected codec operation.'))
+  if response.get('ok') is not True:raise RuntimeError(response.get('error','Frame rejected codec operation.'))
   return response['result']
  def authenticate(self,password):
   self.phase='Frame staging and authentication'
@@ -183,15 +228,25 @@ class Supervisor:
     'steamos@10.35.78.1:/tmp/steam-frame-av1-lab-20261011/iris-7.0-frame-candidate/steam-frame-av1-lab.ko'])
    root_command="sudo -k -S -p '' /usr/bin/python3 /tmp/steam-frame-av1-lab-20261011/root_session.py"
   self.root_started=time.monotonic()
-  self.root=subprocess.Popen([str(self.ssh),*self.options,'steamos@10.35.78.1',root_command],
-   stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,creationflags=subprocess.CREATE_NO_WINDOW)
+  self.root=subprocess.Popen([str(self.ssh),'-T',*self.options,'steamos@10.35.78.1',root_command],
+   stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
   def replies():
-   for line in self.root.stdout:self.root_replies.put(line)
-   self.root_replies.put(None)
+   try:
+    for line in self.root.stdout:self.root_replies.put(line)
+   finally:self.root_replies.put(None)
+  def diagnostics():
+   for line in self.root.stderr:
+    category=root_stderr_category(line)
+    if category:
+     with self.root_stderr_lock:self.root_stderr_categories.add(category)
+  self.root_stderr_thread=threading.Thread(target=diagnostics,daemon=True)
+  self.root_stderr_thread.start()
   threading.Thread(target=replies,daemon=True).start()
-  self.root.stdin.write(password+'\n');self.root.stdin.flush();password=None
-  greeting=self.root_receive(15)
-  if not greeting.get('root_ready') or bool(greeting.get('stock_driver_path'))!=self.stock72:raise RuntimeError('Frame administrator session did not match the packaged trial.')
+  try:self.root.stdin.write(password+'\n');self.root.stdin.flush()
+  except (OSError,ValueError):raise RuntimeError('Frame administrator password input pipe closed.'+self.root_error_context()) from None
+  finally:password=None
+  greeting=self.root_receive(15,greeting=True)
+  if greeting.get('root_ready') is not True or bool(greeting.get('stock_driver_path'))!=self.stock72:raise RuntimeError('Frame administrator session did not match the packaged trial.')
   inventory=self.action('inventory')
   expected_stock='8ccabd2192c6988cd939be8e9adaefd7fa96b240cfe4fa7e0809fda6ec4cc92f' if self.stock72 else '31addef0c9553d3770b5570487699e96d70271d4073cd6c03b080fdee6ae2153'
   if inventory['current_driver']!='qcom-iris' or inventory['client_sha256']!=expected_stock or inventory['client_trial_active']:
@@ -422,4 +477,5 @@ def main():
  finally:
   password=None;lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1);lock.close()
 if __name__=='__main__':main()
+
 

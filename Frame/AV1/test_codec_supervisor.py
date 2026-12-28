@@ -1,5 +1,5 @@
 """Pure contract tests; never controls a real Frame or SteamVR process."""
-import json,os,pathlib,sys,tempfile,threading,unittest,uuid
+import json,os,pathlib,queue,sys,tempfile,threading,unittest,uuid
 from unittest.mock import MagicMock,Mock,patch
 import codec_supervisor as service
 class CodecProtocolTests(unittest.TestCase):
@@ -19,6 +19,39 @@ class CodecProtocolTests(unittest.TestCase):
   for field,value in (('id','../escape'),('protocol_version',2),('action','exec')):
    changed=dict(request);changed[field]=value
    with self.assertRaises((ValueError,KeyError)):service.validate_request(changed)
+ def root_reader(self,lines,categories=()):
+  instance=object.__new__(service.Supervisor)
+  instance.root_replies=queue.Queue()
+  for line in lines:instance.root_replies.put(line)
+  instance.root_startup_noise=0
+  instance.root_stderr_categories=set(categories);instance.root_stderr_lock=threading.Lock();instance.root_stderr_thread=None
+  return instance
+ def test_root_greeting_ignores_blank_and_banner(self):
+  instance=self.root_reader(['\n','Welcome to SteamOS\n','  \r\n','{"root_ready":true,"stock_driver_path":true}\n'])
+  self.assertEqual(instance.root_receive(1,greeting=True),{'root_ready':True,'stock_driver_path':True})
+  self.assertEqual(instance.root_startup_noise,3)
+ def test_root_action_remains_strict_after_handshake(self):
+  instance=self.root_reader(['\n','not a reply\n','{"ok":true}\n'])
+  with self.assertRaisesRegex(RuntimeError,'non-JSON'):instance.root_receive(1)
+  self.assertEqual(instance.root_replies.qsize(),1)
+ def test_malformed_json_greeting_is_not_a_banner(self):
+  instance=self.root_reader(['{"root_ready":\n'])
+  with self.assertRaisesRegex(RuntimeError,'non-JSON'):instance.root_receive(1,greeting=True)
+ def test_root_greeting_banner_limit(self):
+  instance=self.root_reader(['hello\n']*33+['{"root_ready":true}\n'])
+  with self.assertRaisesRegex(RuntimeError,'Excessive SSH startup output'):instance.root_receive(1,greeting=True)
+ def test_root_eof_reports_safe_stderr_classification(self):
+  instance=self.root_reader(['\n',None],['sudo authentication rejected'])
+  with self.assertRaisesRegex(RuntimeError,'sudo authentication rejected'):
+   instance.root_receive(1,greeting=True)
+ def test_root_timeout_has_specific_error(self):
+  with self.assertRaisesRegex(RuntimeError,'response timed out'):self.root_reader([]).root_receive(.01,greeting=True)
+ def test_non_object_root_reply_is_rejected(self):
+  with self.assertRaisesRegex(RuntimeError,'response shape'):self.root_reader(['[]\n']).root_receive(1)
+ def test_stderr_diagnostics_never_include_raw_text(self):
+  self.assertEqual(service.root_stderr_category('Sorry, try again.'),'sudo authentication rejected')
+  self.assertEqual(service.root_stderr_category('Permission denied (publickey).'),'SSH key authentication rejected')
+  self.assertEqual(service.root_stderr_category('unrecognized private string'),'other SSH/sudo stderr output (not recorded)')
  def test_failed_codec_switch_attempts_stock_recovery(self):
   instance=object.__new__(service.Supervisor)
   instance.pid=0;instance.watch=None;instance.authenticated=False;instance.root=None;instance.config={'initial_codec':'AV1','target_mbps':100,'fps':90}
@@ -166,4 +199,5 @@ class SessionLifecycleTests(unittest.TestCase):
    instance.recover()
   stop.assert_not_called();save.assert_not_called();start.assert_not_called()
 if __name__=='__main__':unittest.main()
+
 
